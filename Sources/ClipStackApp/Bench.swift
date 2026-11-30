@@ -219,14 +219,20 @@ enum Bench {
         try? await Task.sleep(for: .milliseconds(400))
         save(panel.panel.contentView, "panel-search")
         panel.hide()
+        let before = NSApp.activationPolicy().rawValue
         app.openSettings()
         try? await Task.sleep(for: .milliseconds(800))
+        let opened = NSApp.activationPolicy().rawValue
         save(NSApp.windows.first { $0.title.contains("Настройки") }?.contentView, "settings")
+        NSApp.windows.first { $0.title.contains("Настройки") }?.close()
+        try? await Task.sleep(for: .milliseconds(300))
+        let closed = NSApp.activationPolicy().rawValue
         app.showOnboarding()
         try? await Task.sleep(for: .milliseconds(800))
         save(NSApp.windows.first { $0.title.contains("Добро") }?.contentView, "onboarding")
         Toast.show("Скопировано, нажмите ⌘V")
-        return ["files": files]
+        // 0 = regular (есть в ⌘Tab), 1 = accessory (только строка меню)
+        return ["files": files, "policy": [before, opened, closed]]
     }
 
     // MARK: - Долгий прогон: память под нагрузкой

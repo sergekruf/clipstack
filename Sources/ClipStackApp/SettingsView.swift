@@ -103,6 +103,10 @@ struct SoundTab: View {
                 ForEach(names, id: \.self) { Text($0).tag($0) }
             }
             .disabled(model.value.customSoundPath != nil)
+            // Выбранный звук сразу проигрывается — слышно, каким он будет.
+            .onChange(of: model.value.captureSoundName) { _, name in
+                SoundPlayer.preview(name: name, customPath: nil, volume: model.value.soundVolume)
+            }
             HStack {
                 Text(model.value.customSoundPath.map { "Свой файл: " + ($0 as NSString).lastPathComponent } ?? "Свой файл не выбран")
                     .foregroundStyle(.secondary)
@@ -112,19 +116,26 @@ struct SoundTab: View {
                     Button("Сбросить") { model.value.customSoundPath = nil }
                 }
             }
-            Slider(value: $model.value.soundVolume, in: 0...1) { Text("Громкость") }
-            Button("Прослушать") {
-                SoundPlayer.preview(name: model.value.captureSoundName, customPath: model.value.customSoundPath,
-                                    volume: model.value.soundVolume)
+            Slider(value: $model.value.soundVolume, in: 0...1) { Text("Громкость") } onEditingChanged: { editing in
+                if !editing { playCapture() }
             }
+            Button("Прослушать") { playCapture() }
             Divider()
             Toggle("Звук при вставке", isOn: $model.value.pasteSoundEnabled)
             Picker("Звук вставки", selection: $model.value.pasteSoundName) {
                 ForEach(names, id: \.self) { Text($0).tag($0) }
             }
             .disabled(!model.value.pasteSoundEnabled)
+            .onChange(of: model.value.pasteSoundName) { _, name in
+                SoundPlayer.preview(name: name, customPath: nil, volume: model.value.soundVolume)
+            }
         }
         .formStyle(.grouped)
+    }
+
+    private func playCapture() {
+        SoundPlayer.preview(name: model.value.captureSoundName, customPath: model.value.customSoundPath,
+                            volume: model.value.soundVolume)
     }
 
     private func chooseFile() {
@@ -133,6 +144,7 @@ struct SoundTab: View {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             model.value.customSoundPath = url.path
+            playCapture()
         }
     }
 }

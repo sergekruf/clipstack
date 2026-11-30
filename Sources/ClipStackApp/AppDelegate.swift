@@ -275,17 +275,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWindow == nil {
             settingsWindow = SettingsWindowFactory.make(app: self, store: store)
         }
-        NSApp.activate()
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        showAsRegularApp(settingsWindow)
     }
 
     func showOnboarding() {
         if onboardingWindow == nil {
             onboardingWindow = OnboardingWindowFactory.make(app: self)
         }
-        NSApp.activate()
         onboardingWindow?.center()
-        onboardingWindow?.makeKeyAndOrderFront(nil)
+        showAsRegularApp(onboardingWindow)
+    }
+
+    /// Пока открыты «Настройки» или окно первого запуска, ClipStack — обычное приложение: есть в ⌘Tab и в Dock.
+    /// Когда такие окна закрыты, снова только значок в строке меню.
+    private func showAsRegularApp(_ window: NSWindow?) {
+        guard let window else { return }
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        window.delegate = self
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
     }
 
     func finishOnboarding() {
@@ -422,4 +430,18 @@ extension AppDelegate: NSMenuDelegate {
     }
 
     @objc func openOnboarding() { showOnboarding() }
+}
+
+extension AppDelegate: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        let closing = notification.object as? NSWindow
+        let stillOpen = [settingsWindow, onboardingWindow].contains { w in
+            guard let w else { return false }
+            return w !== closing && w.isVisible
+        }
+        if !stillOpen {
+            // Отложенно: окно должно успеть закрыться, иначе фокус прыгает.
+            DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
+        }
+    }
 }
