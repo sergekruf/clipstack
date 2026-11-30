@@ -217,7 +217,7 @@ final class PanelController: NSObject {
         table.usesAutomaticRowHeights = false
         table.registerForDraggedTypes([.clipItemIDs])
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
-        table.setDraggingSourceOperationMask([], forLocal: false)
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
         let menu = NSMenu()
         menu.delegate = self
         table.menu = menu
@@ -945,6 +945,7 @@ final class PanelController: NSObject {
     }
 
     private var loadingPaths: Set<Int64> = []
+    fileprivate var dragProviders: [NSObject] = []
 
     private func loadFilePath(_ id: Int64) {
         guard !loadingPaths.contains(id) else { return }
@@ -999,6 +1000,25 @@ extension PanelController: NSTableViewDataSource, NSTableViewDelegate {
         let item = NSPasteboardItem()
         item.setString(ids.map(String.init).joined(separator: ","), forType: .clipItemIDs)
         return item
+    }
+
+    /// Перетаскивание наружу: отмеченные элементы (если тянут один из них) или одна строка — с настоящим
+    /// содержимым. Идентификаторы для своих списков остаются на первом объекте.
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+                   forRowIndexes rowIndexes: IndexSet) {
+        let dragged = rowIndexes.compactMap { model.rows.indices.contains($0) ? model.rows[$0] : nil }
+        let rows = dragged.contains(where: { model.marks.contains($0.id) }) ? model.markedRows() : dragged
+        let content = DragOut.content(for: rows, store: store)
+        guard let first = content.items.first else { return }
+        first.setString(rows.map { String($0.id) }.joined(separator: ","), forType: .clipItemIDs)
+        dragProviders = content.providers
+        session.draggingPasteboard.clearContents()
+        session.draggingPasteboard.writeObjects(content.items)
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                   operation: NSDragOperation) {
+        dragProviders = []
     }
 
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,

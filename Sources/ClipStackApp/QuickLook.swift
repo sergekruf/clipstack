@@ -51,7 +51,7 @@ enum QuickLookFiles {
     }
 
     /// Имя файла из начала текста — его видно в заголовке Quick Look.
-    private static func safeName(_ s: String, fallback: String) -> String {
+    static func safeName(_ s: String, fallback: String) -> String {
         let cleaned = s.prefix(40).map { "/:\\\n\r\t".contains($0) ? " " : $0 }
         let name = String(cleaned).trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? fallback : name

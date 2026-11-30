@@ -24,6 +24,7 @@ enum Bench {
             case "soak": result.merge(await soak(app), uniquingKeysWith: { $1 })
             case "live": result.merge(await livePaste(app), uniquingKeysWith: { $1 })
             case "quicklook": result.merge(await quickLookCheck(app), uniquingKeysWith: { $1 })
+            case "drag": result.merge(dragCheck(app), uniquingKeysWith: { $1 })
             default: break
             }
             result["events"] = EventLog.shared.all.filter { !$0.hasPrefix("accept") && !$0.hasPrefix("visible") }
@@ -252,6 +253,31 @@ enum Bench {
         try? await Task.sleep(for: .milliseconds(800))
         out["spaceWhileTypingOpensQL"] = qlVisible()
         panel.hide()
+        return out
+    }
+
+    /// Содержимое перетаскивания: два текста и картинка → текстовое поле получает оба текста, картинка — PNG и файл.
+    static func dragCheck(_ app: AppDelegate) -> [String: Any] {
+        guard let store = app.store, let all = try? store.rows() else { return [:] }
+        let texts = all.filter { $0.kind == .text }.prefix(2)
+        let images = all.filter { $0.kind == .image }.prefix(1)
+        let rows = Array(texts) + Array(images)
+        let content = DragOut.content(for: rows, store: store)
+        let pb = NSPasteboard(name: NSPasteboard.Name("local.clipstack.dragcheck.\(getpid())"))
+        pb.clearContents()
+        pb.writeObjects(content.items)
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        tv.isRichText = false
+        _ = tv.readSelection(from: pb)
+        let expected = texts.compactMap { (try? store.representations(id: $0.id)).flatMap { PasteboardWriter.plainText(from: $0) } }
+        let fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let out: [String: Any] = [
+            "rows": rows.map { $0.kind.rawValue },
+            "pbItems": pb.pasteboardItems?.map { $0.types.map(\.rawValue).filter { !$0.hasPrefix("dyn.") } } ?? [],
+            "textViewGotAllTexts": expected.allSatisfy { tv.string.contains($0) },
+            "imageFiles": fileURLs.map { FileManager.default.fileExists(atPath: $0.path) },
+        ]
+        pb.releaseGlobally()
         return out
     }
 
