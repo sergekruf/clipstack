@@ -118,6 +118,8 @@ public final class Store: Sendable {
             try db.execute(sql: "PRAGMA synchronous = NORMAL")
             // Кэш страниц по 2 МБ на соединение — укладываемся в бюджет памяти простоя.
             try db.execute(sql: "PRAGMA cache_size = -2048")
+            // Чтение через mmap: чистые страницы файла не считаются памятью процесса, поиск не страдает от малого кэша.
+            try db.execute(sql: "PRAGMA mmap_size = 536870912")
         }
         pool = try DatabasePool(path: databaseURL.path, configuration: config)
         try Store.migrator.migrate(pool)

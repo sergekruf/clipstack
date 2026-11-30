@@ -1,5 +1,6 @@
 import AppKit
 import ClipCore
+import ClipSystem
 
 /// Правая часть панели: текст целиком, картинка, список файлов, цвет или порядок отмеченных.
 @MainActor
@@ -136,10 +137,12 @@ final class PreviewView: NSView {
 
     private func setText(_ s: String) {
         // Огромные тексты показываем началом — превью не должно тормозить.
+        let start = Metrics.now()
         let shown = s.utf16.count > 20_000 ? String(s.prefix(20_000)) + "\n…" : s
         textView.string = shown
         textView.scroll(.zero)
         showOnly(textScroll)
+        Metrics.shared.record("preview.text", Metrics.ms(since: start))
     }
 
     func showMarks(_ rows: [ItemRow], appName: (ItemRow) -> String?) {

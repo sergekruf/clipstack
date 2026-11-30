@@ -93,6 +93,7 @@ enum Bench {
         var firstChar: [Double] = []
         for ch in ["п", "р", "с", "t", "e", "а", "м", "д", "к", "о"] {
             panel.show()
+            try? await Task.sleep(for: .milliseconds(100)) // реакция человека между хоткеем и первым символом
             let before = Metrics.shared.snapshot.samples["search"]?.count ?? 0
             panel.searchField.stringValue = ch
             let start = Metrics.now()

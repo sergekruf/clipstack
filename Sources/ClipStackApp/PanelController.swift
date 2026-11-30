@@ -107,12 +107,27 @@ final class PanelController: NSObject {
         panel.minSize = NSSize(width: 640, height: 400)
         panel.delegate = self
         panel.animationBehavior = .none
+        // Цепочку фокуса не пересчитываем: в панели фокус всегда в поле поиска (иначе — раскладка каждой строки).
+        panel.autorecalculatesKeyViewLoop = false
         panel.isReleasedWhenClosed = false
 
-        let glass = NSGlassEffectView()
-        glass.cornerRadius = 20
-        glass.contentView = root
-        panel.contentView = glass
+        if ProcessInfo.processInfo.environment["CLIPSTACK_NO_GLASS"] == "1" {
+            let v = NSVisualEffectView()
+            v.material = .hudWindow
+            v.state = .active
+            v.wantsLayer = true
+            v.layer?.cornerRadius = 20
+            v.layer?.masksToBounds = true
+            v.addSubview(root)
+            root.autoresizingMask = [.width, .height]
+            panel.contentView = v
+            root.frame = v.bounds
+        } else {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 20
+            glass.contentView = root
+            panel.contentView = glass
+        }
     }
 
     private func configureViews() {
@@ -300,6 +315,17 @@ final class PanelController: NSObject {
         removeKeyMonitor()
         panel.orderOut(nil)
         onVisibilityChanged?(false)
+        // Возврат к ленте — сразу после скрытия, чтобы следующее открытие не перезагружало таблицу.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.panel.isVisible else { return }
+                self.searchField.stringValue = ""
+                self.kindControl.selectedSegment = 0
+                self.appPopup.selectItem(at: 0)
+                self.model.resetForShow()
+                if self.chipsStale || self.model.listFilter == nil { self.rebuildChips() }
+            }
+        }
     }
 
     // MARK: - Клавиши
@@ -500,6 +526,7 @@ final class PanelController: NSObject {
     }
 
     private func rowsChanged(_ reason: HistoryModel.ChangeReason) {
+        let t0 = Metrics.now()
         table.reloadData()
         emptyLabel.isHidden = !model.rows.isEmpty
         if model.rows.isEmpty {
@@ -508,6 +535,12 @@ final class PanelController: NSObject {
         syncSelection(scroll: reason != .append)
         if case .search(let started) = reason {
             schedulePreview(debounce: true)
+            // Замер «символ → результаты» — до конца отрисовки таблицы, а не до reloadData.
+            Metrics.shared.record("search.reload", Metrics.ms(since: t0))
+            let t1 = Metrics.now()
+            panel.displayIfNeeded()
+            Metrics.shared.record("search.display", Metrics.ms(since: t1))
+            Metrics.shared.record("search.query", Metrics.ms(since: started) - Metrics.ms(since: t0))
             Metrics.shared.record("search", Metrics.ms(since: started))
         } else if reason != .append {
             schedulePreview(debounce: false)
@@ -548,6 +581,8 @@ final class PanelController: NSObject {
     }
 
     private func refreshPreview() {
+        let start = Metrics.now()
+        defer { Metrics.shared.record("preview.refresh", Metrics.ms(since: start)) }
         if model.marks.count > 1 {
             preview.showMarks(model.markedRows()) { [weak self] r in r.appID.flatMap { self?.model.apps[$0]?.name } }
         } else if let row = model.cursorRow {
@@ -779,7 +814,8 @@ extension PanelController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let rv = ItemRowView()
+        let rv = (tableView.makeView(withIdentifier: ItemRowView.identifier, owner: nil) as? ItemRowView) ?? ItemRowView()
+        rv.identifier = ItemRowView.identifier
         rv.isMarked = model.rows.indices.contains(row) && model.marks.contains(model.rows[row].id)
         return rv
     }

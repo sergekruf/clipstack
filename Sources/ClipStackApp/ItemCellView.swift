@@ -1,130 +1,174 @@
 import AppKit
 import ClipCore
 
-/// Строка списка — чистый AppKit, раскладка фреймами, без Auto Layout.
+/// Строка списка — один вид, который сам рисует иконку, номер, текст и подписи (без подвидов):
+/// при смене выдачи перенастраивается одно свойство и перерисовывается один слой.
 final class ItemCellView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("ItemCell")
     static let textHeight: CGFloat = 44
+    static let regularFont = NSFont.systemFont(ofSize: 13)
+    static let boldFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
     static let imageHeight: CGFloat = 72
+    static let subtitleFont = NSFont.systemFont(ofSize: 11)
+    static let shortcutFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+    static let badgeFont = NSFont.systemFont(ofSize: 11, weight: .bold)
 
-    private let badge = NSTextField(labelWithString: "")
-    private let icon = NSImageView()
-    private let title = NSTextField(labelWithString: "")
-    private let subtitle = NSTextField(labelWithString: "")
-    private let shortcut = NSTextField(labelWithString: "")
-    private let swatch = NSView()
     private(set) var rowID: Int64 = 0
     private var isImageRow = false
+    private var titleText = ""
+    private var titleBold = false
+    private var subtitleText = ""
+    private var shortcutText = ""
+    private var number: Int?
+    private var iconImage: NSImage?
+    private var iconIsTemplate = true
+    private var swatchColor: NSColor?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = Self.identifier
-        badge.alignment = .center
-        badge.font = .systemFont(ofSize: 11, weight: .bold)
-        badge.textColor = .white
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = 10
-        badge.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-        badge.isHidden = true
-
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.wantsLayer = true
-        icon.layer?.cornerRadius = 4
-        icon.layer?.masksToBounds = true
-
-        swatch.wantsLayer = true
-        swatch.layer?.cornerRadius = 6
-        swatch.layer?.borderWidth = 1
-        swatch.layer?.borderColor = NSColor.separatorColor.cgColor
-        swatch.isHidden = true
-
-        title.font = .systemFont(ofSize: 13)
-        title.lineBreakMode = .byTruncatingTail
-        title.maximumNumberOfLines = 1
-        title.cell?.truncatesLastVisibleLine = true
-
-        subtitle.font = .systemFont(ofSize: 11)
-        subtitle.textColor = .secondaryLabelColor
-        subtitle.lineBreakMode = .byTruncatingTail
-
-        shortcut.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-        shortcut.textColor = .tertiaryLabelColor
-        shortcut.alignment = .right
-
-        for v in [badge, icon, swatch, title, subtitle, shortcut] { addSubview(v) }
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override var isOpaque: Bool { false }
+    override var wantsUpdateLayer: Bool { false }
+
     func configure(row: ItemRow, number: Int?, appName: String?, position: Int, thumbURL: URL?, filePath: String?) {
         rowID = row.id
         isImageRow = row.kind == .image
-        title.stringValue = row.displayText
-        title.font = row.title?.isEmpty == false ? .systemFont(ofSize: 13, weight: .semibold) : .systemFont(ofSize: 13)
+        titleText = row.displayText
+        titleBold = row.title?.isEmpty == false
         var sub: [String] = []
         if row.isPinned { sub.append("📌") }
         if row.title?.isEmpty == false { sub.append(row.preview) }
         if let appName { sub.append(appName) }
         sub.append(Self.relative(row.sortAt))
-        subtitle.stringValue = sub.joined(separator: " · ")
-        shortcut.stringValue = position < 9 ? "⌘\(position + 1)" : ""
-        if let number {
-            badge.isHidden = false
-            badge.stringValue = "\(number)"
-        } else {
-            badge.isHidden = true
-        }
-
-        swatch.isHidden = true
-        icon.isHidden = false
-        icon.image = nil
+        subtitleText = sub.joined(separator: " · ")
+        shortcutText = position < 9 ? "⌘\(position + 1)" : ""
+        self.number = number
+        swatchColor = nil
+        iconIsTemplate = true
         switch row.kind {
         case .image:
-            icon.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
-            if let thumbURL {
+            iconImage = ImageCache.shared.cached("thumb:" + row.hashHex) ?? Symbols.image("photo")
+            iconIsTemplate = ImageCache.shared.cached("thumb:" + row.hashHex) == nil
+            if iconIsTemplate, let thumbURL {
                 let id = row.id
                 ImageCache.shared.thumbnail(url: thumbURL, key: row.hashHex) { [weak self] img in
                     guard let self, self.rowID == id, let img else { return }
-                    self.icon.image = img
+                    self.iconImage = img
+                    self.iconIsTemplate = false
+                    self.needsDisplay = true
                 }
             }
         case .file:
-            icon.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
-            if let path = filePath {
+            iconImage = filePath.flatMap { ImageCache.shared.cached("file:28:" + $0) } ?? Symbols.image("doc")
+            if let path = filePath, ImageCache.shared.cached("file:28:" + path) == nil {
                 let id = row.id
                 ImageCache.shared.fileThumbnail(path: path, size: 28) { [weak self] img in
                     guard let self, self.rowID == id, let img else { return }
-                    self.icon.image = img
+                    self.iconImage = img
+                    self.iconIsTemplate = false
+                    self.needsDisplay = true
                 }
+            } else if filePath != nil {
+                iconIsTemplate = false
             }
         case .link:
-            icon.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)
+            iconImage = Symbols.image("link")
         case .color:
-            icon.isHidden = true
-            swatch.isHidden = false
-            swatch.layer?.backgroundColor = ColorParser.color(row.preview)?.cgColor ?? NSColor.clear.cgColor
+            iconImage = nil
+            swatchColor = ColorParser.color(row.preview)
         case .text:
-            icon.image = NSImage(systemSymbolName: "text.alignleft", accessibilityDescription: nil)
+            iconImage = Symbols.image("text.alignleft")
         }
-        icon.contentTintColor = .secondaryLabelColor
-        needsLayout = true
+        needsDisplay = true
     }
 
-    override func layout() {
-        super.layout()
+    func setNumber(_ n: Int?) {
+        guard n != number else { return }
+        number = n
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
         let h = bounds.height
         let w = bounds.width
-        badge.frame = NSRect(x: 8, y: (h - 20) / 2, width: 20, height: 20)
-        let iconSize: NSSize = isImageRow ? NSSize(width: 64, height: 56) : NSSize(width: 24, height: 24)
+        // Номер отметки
+        if let number {
+            let r = NSRect(x: 8, y: (h - 20) / 2, width: 20, height: 20)
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(ovalIn: r).fill()
+            let s = NSAttributedString(string: "\(number)", attributes: [.font: Self.badgeFont, .foregroundColor: NSColor.white])
+            let size = s.size()
+            s.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
+        }
+        // Иконка, миниатюра или цвет
+        let iconSize = isImageRow ? NSSize(width: 64, height: 56) : NSSize(width: 24, height: 24)
         let iconRect = NSRect(x: 34, y: (h - iconSize.height) / 2, width: iconSize.width, height: iconSize.height)
-        icon.frame = iconRect
-        swatch.frame = NSRect(x: 34, y: (h - 24) / 2, width: 24, height: 24)
+        if let swatchColor {
+            let r = NSRect(x: 34, y: (h - 24) / 2, width: 24, height: 24)
+            let p = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
+            swatchColor.setFill()
+            p.fill()
+            NSColor.separatorColor.setStroke()
+            p.stroke()
+        } else if let img = iconImage {
+            let fit = Self.aspectFit(img.size, in: iconRect)
+            if iconIsTemplate {
+                Self.tinted(img, NSColor.secondaryLabelColor).draw(in: fit)
+            } else {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(roundedRect: fit, xRadius: 4, yRadius: 4).addClip()
+                img.draw(in: fit)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
         let textX = iconRect.maxX + 10
-        shortcut.frame = NSRect(x: w - 34, y: (h - 14) / 2, width: 26, height: 14)
         let textW = max(40, w - textX - 40)
-        title.frame = NSRect(x: textX, y: h / 2 - 1, width: textW, height: 18)
-        subtitle.frame = NSRect(x: textX, y: h / 2 - 17, width: textW, height: 15)
+        let titleStyle = Self.truncating
+        NSAttributedString(string: titleText, attributes: [
+            .font: titleBold ? Self.boldFont : Self.regularFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: titleStyle,
+        ]).draw(with: NSRect(x: textX, y: h / 2 - 1, width: textW, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        NSAttributedString(string: subtitleText, attributes: [
+            .font: Self.subtitleFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: titleStyle,
+        ]).draw(with: NSRect(x: textX, y: h / 2 - 17, width: textW, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        if !shortcutText.isEmpty {
+            NSAttributedString(string: shortcutText, attributes: [.font: Self.shortcutFont, .foregroundColor: NSColor.tertiaryLabelColor])
+                .draw(at: NSPoint(x: w - 30, y: (h - 13) / 2))
+        }
+    }
+
+    static let truncating: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        return p
+    }()
+
+    static func aspectFit(_ size: NSSize, in rect: NSRect) -> NSRect {
+        guard size.width > 0, size.height > 0 else { return rect }
+        let scale = min(rect.width / size.width, rect.height / size.height)
+        let w = size.width * scale, h = size.height * scale
+        return NSRect(x: rect.minX + (rect.width - w) / 2, y: rect.minY + (rect.height - h) / 2, width: w, height: h)
+    }
+
+    @MainActor static var tintCache: [ObjectIdentifier: NSImage] = [:]
+
+    @MainActor static func tinted(_ image: NSImage, _ color: NSColor) -> NSImage {
+        let key = ObjectIdentifier(image)
+        if let t = tintCache[key] { return t }
+        let t = NSImage(size: image.size, flipped: false) { r in
+            image.draw(in: r)
+            color.set()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+        tintCache[key] = t
+        return t
     }
 
     static func relative(_ ts: Double) -> String {
@@ -133,15 +177,35 @@ final class ItemCellView: NSTableCellView {
         if d < 3600 { return "\(Int(d / 60)) мин назад" }
         if d < 86_400 { return "\(Int(d / 3600)) ч назад" }
         if d < 7 * 86_400 { return "\(Int(d / 86_400)) дн назад" }
+        return dateFormatter.string(from: Date(timeIntervalSince1970: ts))
+    }
+
+    static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "d MMM yyyy"
-        return f.string(from: Date(timeIntervalSince1970: ts))
+        return f
+    }()
+}
+
+/// Растеризованные символы — один экземпляр на всё приложение.
+@MainActor
+enum Symbols {
+    private static var cache: [String: NSImage] = [:]
+
+    static func image(_ name: String) -> NSImage? {
+        if let img = cache[name] { return img }
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        cache[name] = img
+        return img
     }
 }
 
 /// Подсветка курсора и отмеченных строк.
 final class ItemRowView: NSTableRowView {
+    static let identifier = NSUserInterfaceItemIdentifier("ItemRow")
+
     var isMarked = false { didSet { if oldValue != isMarked { needsDisplay = true } } }
 
     override func drawBackground(in dirtyRect: NSRect) {
