@@ -8,8 +8,12 @@ public final class PasteboardWriter: @unchecked Sendable {
     /// Провайдеры ленивых данных живут до следующей записи.
     private var providers: [NSObject] = []
 
-    public init(_ pasteboard: NSPasteboard = .general) {
+    /// Дополнительные метки на каждую запись (замеры: Transient — чтобы другие менеджеры не сохраняли тестовые данные).
+    public let extraMarkers: [String]
+
+    public init(_ pasteboard: NSPasteboard = .general, extraMarkers: [String] = []) {
         self.pasteboard = pasteboard
+        self.extraMarkers = extraMarkers
     }
 
     /// Пишет представления с сохранением элементов буфера (по `pbIndex`) и порядка типов.
@@ -66,6 +70,7 @@ public final class PasteboardWriter: @unchecked Sendable {
     private func commit(_ items: [NSPasteboardItem], providers newProviders: [NSObject]) -> Int {
         let all = items.isEmpty ? [NSPasteboardItem()] : items
         all[0].setData(Data(), forType: NSPasteboard.PasteboardType(UTI.ownMarker))
+        for m in extraMarkers { all[0].setData(Data(), forType: NSPasteboard.PasteboardType(m)) }
         lock.lock()
         defer { lock.unlock() }
         providers = newProviders

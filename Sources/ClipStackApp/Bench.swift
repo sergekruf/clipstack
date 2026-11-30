@@ -21,6 +21,7 @@ enum Bench {
             case "listen": result.merge(await listen(app), uniquingKeysWith: { $1 })
             case "snapshot": result.merge(await snapshot(app), uniquingKeysWith: { $1 })
             case "soak": result.merge(await soak(app), uniquingKeysWith: { $1 })
+            case "live": result.merge(await livePaste(app), uniquingKeysWith: { $1 })
             default: break
             }
             result["events"] = EventLog.shared.all.filter { !$0.hasPrefix("accept") && !$0.hasPrefix("visible") }
@@ -138,6 +139,55 @@ enum Bench {
             _ = await executor.execute(.init(items: [PasteCandidate(id: r.id, kind: r.kind)], startedAt: start)) { panel.hide() }
             out.append(Double(injector.last &- start) / 1e6)
             try? await Task.sleep(for: .milliseconds(50))
+        }
+        return out
+    }
+
+    // MARK: - Живая вставка в активное приложение (нужен «Универсальный доступ»)
+
+    static func livePaste(_ app: AppDelegate) async -> [String: Any] {
+        var out: [String: Any] = ["trusted": Permissions.isAccessibilityTrusted]
+        if !Permissions.isAccessibilityTrusted, ProcessInfo.processInfo.environment["CLIPSTACK_BENCH_REQUEST"] == "1" {
+            Permissions.requestAccessibility()
+        }
+        guard Permissions.isAccessibilityTrusted, ProcessInfo.processInfo.environment["CLIPSTACK_BENCH_PASTE"] == "1",
+              let store = app.store else { return out }
+        let pb = NSPasteboard.general
+        let saved = (pb.pasteboardItems ?? []).map { item in item.types.compactMap { t in item.data(forType: t).map { (t, $0) } } }
+        func add(_ reps: [Representation]) -> PasteCandidate? {
+            guard let c = Classifier.classify(Snapshot(representations: reps, changeCount: 0, source: nil, date: Date())),
+                  let r = try? store.ingest(c, source: nil) else { return nil }
+            return PasteCandidate(id: r.id, kind: c.kind)
+        }
+        let attr = NSMutableAttributedString(string: "ЖИРНЫЙ ", attributes: [.font: NSFont.boldSystemFont(ofSize: 14)])
+        attr.append(NSAttributedString(string: "обычный\n", attributes: [.font: NSFont.systemFont(ofSize: 14)]))
+        let rich = (try? attr.data(from: NSRange(location: 0, length: attr.length),
+                                   documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])) ?? Data()
+        let one = add([Representation(pbIndex: 0, uti: UTI.rtf, data: rich),
+                       Representation(pbIndex: 0, uti: UTI.plainText, data: Data("ЖИРНЫЙ обычный".utf8))])
+        let a = add([Representation(pbIndex: 0, uti: UTI.plainText, data: Data("первая строка".utf8))])
+        let b = add([Representation(pbIndex: 0, uti: UTI.plainText, data: Data("вторая строка".utf8))])
+        let target = app.frontmost.app?.name ?? "?"
+        out["target"] = target
+        let executor = PasteExecutor(store: store, writer: PasteboardWriter(.general, extraMarkers: [UTI.transient]),
+                                     injector: KeystrokeInjector(), settings: app.settings,
+                                     frontmostPID: { app.frontmost.pid }, markOwnWrite: { _ in })
+        var results: [String] = []
+        let cases: [(String, [PasteCandidate?], Bool, Bool)] = [
+            ("single", [one], false, false), ("plain", [one], true, false),
+            ("joined", [a, b], false, false), ("sequential", [a, b], false, true),
+        ]
+        for (name, items, plain, seq) in cases {
+            let req = PasteExecutor.Request(items: items.compactMap { $0 }, plainText: plain, forceSequential: seq,
+                                            startedAt: Metrics.now())
+            let r = await executor.execute(req) {}
+            results.append("\(name)=\(r)")
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+        out["results"] = results
+        if !saved.isEmpty {
+            pb.clearContents()
+            pb.writeObjects(saved.map { pairs in let it = NSPasteboardItem(); for (t, d) in pairs { it.setData(d, forType: t) }; return it })
         }
         return out
     }
