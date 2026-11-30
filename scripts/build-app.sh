@@ -8,8 +8,9 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${CONFIG:-release}"
 DEFAULT_IDENTITY="-"
-# Постоянный сертификат проекта, если он есть в связке ключей (иначе ad-hoc).
-if security find-identity -v -p codesigning 2>/dev/null | grep -q '"ClipStack Dev"'; then
+# Постоянный сертификат проекта, если он есть в связке ключей (иначе ad-hoc). Доверие ему не нужно:
+# «Универсальный доступ» привязан к хешу сертификата в назначенном требовании подписи.
+if security find-identity -p codesigning 2>/dev/null | grep -q '"ClipStack Dev"'; then
   DEFAULT_IDENTITY="ClipStack Dev"
 fi
 IDENTITY="${CLIPSTACK_SIGN_IDENTITY:-$DEFAULT_IDENTITY}"
