@@ -157,6 +157,7 @@ final class PreviewView: NSView {
             number.layer?.cornerRadius = 9
             number.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
             number.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            number.heightAnchor.constraint(equalToConstant: 18).isActive = true
             let label = NSTextField(labelWithString: row.displayText)
             label.lineBreakMode = .byTruncatingTail
             label.toolTip = appName(row)

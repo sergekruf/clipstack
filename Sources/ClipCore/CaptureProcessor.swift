@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import os
 
@@ -57,7 +58,11 @@ public final class CaptureProcessor: Sendable {
         let t2 = DispatchTime.now().uptimeNanoseconds
         timing?("process.thumbnail", Double(t2 - t1) / 1e6)
         do {
-            defer { timing?("process.ingest", Double(DispatchTime.now().uptimeNanoseconds - t2) / 1e6) }
+            defer {
+                timing?("process.ingest", Double(DispatchTime.now().uptimeNanoseconds - t2) / 1e6)
+                // Декодирование 4K оставляет десятки МБ в зонах malloc — возвращаем их системе.
+                if capture.byteSize > 1_000_000 { malloc_zone_pressure_relief(nil, 0) }
+            }
             return try store.ingest(capture, source: snapshot.source, at: snapshot.date)
         } catch {
             log.error("Ошибка записи захвата: \(error.localizedDescription, privacy: .public)")

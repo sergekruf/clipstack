@@ -15,6 +15,12 @@ final class ImageCache {
 
     init() {
         cache.countLimit = 400
+        cache.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    /// Простой: превью и миниатюры загрузятся заново при следующем открытии.
+    func trim() {
+        cache.removeAllObjects()
     }
 
     func cached(_ key: String) -> NSImage? { cache.object(forKey: key as NSString) }
@@ -29,7 +35,9 @@ final class ImageCache {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let image = cg.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-                    if let image { self.cache.setObject(image, forKey: key as NSString) }
+                    if let image, let cg {
+                        self.cache.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
+                    }
                     let waiters = self.pending.removeValue(forKey: key) ?? []
                     for w in waiters { w(image) }
                 }

@@ -129,7 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.monitor = monitor
         Task { await monitor.start() }
 
-        panel.onVisibilityChanged = { visible in monitor.setPanelVisible(visible) }
+        panel.onVisibilityChanged = { [weak self] visible in
+            monitor.setPanelVisible(visible)
+            self?.scheduleIdleTrim(panelVisible: visible)
+        }
         let hint = CopyHintMonitor { ts in monitor.hint(at: ts) }
         hint.start()
         hintMonitor = hint
@@ -156,12 +159,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if let recovered = recoveredDatabase {
+            if Bench.isActive { Bench.EventLog.shared.add("recovered \(recovered.lastPathComponent)") }
             notifyUser("База истории была повреждена",
                        "Создана новая база. Старая сохранена как \(recovered.lastPathComponent).")
         }
         if !Bench.isActive, !settings.current.onboardingDone || ProcessInfo.processInfo.environment["CLIPSTACK_ONBOARDING"] == "1" {
             showOnboarding()
         }
+        scheduleIdleTrim(panelVisible: false)
         Bench.runIfRequested(app: self)
     }
 
@@ -337,6 +342,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cleanupTimer?.tolerance = 300
     }
 
+    private var idleTrim: DispatchWorkItem?
+
+    /// Через 30 с после закрытия панели отдаём кэши: в простое процесс должен укладываться в 50 МБ.
+    private func scheduleIdleTrim(panelVisible: Bool) {
+        idleTrim?.cancel()
+        guard !panelVisible, let store else { return }
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated { ImageCache.shared.trim() }
+            DispatchQueue.global(qos: .utility).async {
+                store.releaseMemory()
+                malloc_zone_pressure_relief(nil, 0)
+            }
+        }
+        idleTrim = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+    }
+
     func runCleanup() {
         guard let store else { return }
         let policy = settings.current.retentionPolicy
@@ -354,6 +376,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func notifyUser(_ title: String, _ body: String) {
+        log.notice("\(title, privacy: .public): \(body, privacy: .public)")
+        Toast.show("\(title). \(body)", duration: 4)
+        guard !Bench.isActive else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, _ in
             guard granted else { return }
             let center = UNUserNotificationCenter.current()
@@ -362,7 +387,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             content.body = body
             center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
-        Toast.show("\(title). \(body)", duration: 4)
     }
 
     private func showFatal(_ title: String, _ text: String) {

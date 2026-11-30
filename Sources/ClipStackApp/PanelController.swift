@@ -74,6 +74,7 @@ final class PanelController: NSObject {
     private let footerLeft = NSTextField(labelWithString: "")
     private let footerRight = NSTextField(labelWithString: "↩ вставить   ⇧↩ без формата   ⌥↩ по одному   Tab отметить")
     private let separatorV = NSBox()
+    private let emptyLabel = NSTextField(labelWithString: "")
     private var keyMonitor: Any?
     private var pendingShowStart: UInt64?
     private var lastClick: (id: Int64, wasAdded: Bool, time: TimeInterval)?
@@ -195,6 +196,10 @@ final class PanelController: NSObject {
         preview.onDetail = { [weak self] d in self?.updateFooter(d) }
 
         separatorV.boxType = .separator
+        emptyLabel.textColor = .tertiaryLabelColor
+        emptyLabel.alignment = .center
+        emptyLabel.font = .systemFont(ofSize: 14)
+        emptyLabel.isHidden = true
 
         footerLeft.font = .systemFont(ofSize: 11)
         footerLeft.textColor = .secondaryLabelColor
@@ -205,7 +210,7 @@ final class PanelController: NSObject {
         footerRight.lineBreakMode = .byTruncatingHead
 
         for v in [searchIcon, searchField, pasteButton, kindControl, chipsStack, listMenuButton, appPopup, scroll,
-                  separatorV, preview, footerLeft, footerRight] as [NSView] {
+                  separatorV, preview, footerLeft, footerRight, emptyLabel] as [NSView] {
             root.addSubview(v)
         }
         rebuildMeta()
@@ -237,6 +242,7 @@ final class PanelController: NSObject {
         let listW2 = floor(w * 0.44)
         scroll.frame = NSRect(x: 0, y: bodyBottom, width: listW2, height: bodyTop - bodyBottom)
         separatorV.frame = NSRect(x: listW2, y: bodyBottom, width: 1, height: bodyTop - bodyBottom)
+        emptyLabel.frame = NSRect(x: 0, y: (bodyTop + bodyBottom) / 2 - 10, width: listW2, height: 20)
         preview.frame = NSRect(x: listW2 + 1, y: bodyBottom, width: w - listW2 - 1, height: bodyTop - bodyBottom)
     }
 
@@ -337,11 +343,13 @@ final class PanelController: NSObject {
         default:
             break
         }
-        if let n = Int(key), (1...9).contains(n), !flags.contains(.shift) {
+        // Цифры по коду клавиши — не зависят от раскладки.
+        let digitCodes: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
+        if let n = digitCodes[event.keyCode] ?? Int(key), (1...9).contains(n), !flags.contains(.shift) {
             pasteRow(at: n - 1)
             return true
         }
-        if key == "w" {
+        if event.keyCode == 13 { // W
             hide()
             return true
         }
@@ -493,6 +501,10 @@ final class PanelController: NSObject {
 
     private func rowsChanged(_ reason: HistoryModel.ChangeReason) {
         table.reloadData()
+        emptyLabel.isHidden = !model.rows.isEmpty
+        if model.rows.isEmpty {
+            emptyLabel.stringValue = model.isDefaultView ? "История пуста — скопируйте что-нибудь" : "Ничего не найдено"
+        }
         syncSelection(scroll: reason != .append)
         if case .search(let started) = reason {
             schedulePreview(debounce: true)

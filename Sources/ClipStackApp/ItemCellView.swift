@@ -159,6 +159,9 @@ final class ItemRowView: NSTableRowView {
         get { true }
         set {}
     }
+
+    /// Подсветка светлая — текст в строке остаётся обычного цвета.
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 }
 
 enum ColorParser {

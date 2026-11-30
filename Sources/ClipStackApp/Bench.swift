@@ -19,8 +19,12 @@ enum Bench {
             switch mode {
             case "ui": result.merge(await ui(app), uniquingKeysWith: { $1 })
             case "listen": result.merge(await listen(app), uniquingKeysWith: { $1 })
+            case "snapshot": result.merge(await snapshot(app), uniquingKeysWith: { $1 })
+            case "soak": result.merge(await soak(app), uniquingKeysWith: { $1 })
             default: break
             }
+            result["events"] = EventLog.shared.all.filter { !$0.hasPrefix("accept") && !$0.hasPrefix("visible") }
+            result["items"] = (try? app.store?.count()) ?? -1
             let m = Metrics.shared.snapshot
             result["samples"] = m.samples.mapValues { stats($0) }
             result["captured"] = m.captured
@@ -85,9 +89,133 @@ enum Bench {
             }
         }
         panel.hide()
+        // Открыть панель и сразу набрать первый символ (без паузы)
+        var firstChar: [Double] = []
+        for ch in ["п", "р", "с", "t", "e", "а", "м", "д", "к", "о"] {
+            panel.show()
+            let before = Metrics.shared.snapshot.samples["search"]?.count ?? 0
+            panel.searchField.stringValue = ch
+            let start = Metrics.now()
+            model.setQuery(ch, startedAt: start)
+            _ = await waitFor(2) { (Metrics.shared.snapshot.samples["search"]?.count ?? 0) > before }
+            firstChar.append(Metrics.ms(since: start))
+            try? await Task.sleep(for: .milliseconds(150))
+            panel.hide()
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        out["openThenFirstChar"] = stats(firstChar)
+        out["pasteToCommandV"] = stats(await pasteLatency(app))
         out["searchPerChar"] = stats(perChar)
         out["searchDetail"] = detail
         return out
+    }
+
+    // MARK: - Вставка: Enter → ⌘V (без реального нажатия, на именованном буфере)
+
+    final class TimingInjector: KeystrokeInjecting, @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var pressedAt: [UInt64] = []
+        func pressCommandV() -> Bool { lock.lock(); pressedAt.append(Metrics.now()); lock.unlock(); return true }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return pressedAt.count }
+        var last: UInt64 { lock.lock(); defer { lock.unlock() }; return pressedAt.last ?? 0 }
+    }
+
+    static func pasteLatency(_ app: AppDelegate) async -> [Double] {
+        guard let store = app.store, let panel = app.panel, let model = app.model else { return [] }
+        let injector = TimingInjector()
+        let pb = NSPasteboard(name: NSPasteboard.Name("local.clipstack.bench.paste"))
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let executor = PasteExecutor(store: store, writer: PasteboardWriter(pb), injector: injector, settings: app.settings,
+                                     frontmostPID: { pid }, markOwnWrite: { _ in }, isTrusted: { true })
+        var out: [Double] = []
+        for i in 0..<20 {
+            panel.show()
+            try? await Task.sleep(for: .milliseconds(80))
+            guard model.rows.indices.contains(i) else { break }
+            let r = model.rows[i]
+            let start = Metrics.now()
+            _ = await executor.execute(.init(items: [PasteCandidate(id: r.id, kind: r.kind)], startedAt: start)) { panel.hide() }
+            out.append(Double(injector.last &- start) / 1e6)
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return out
+    }
+
+    // MARK: - Снимки окон (проверка вёрстки без записи экрана)
+
+    static func snapshot(_ app: AppDelegate) async -> [String: Any] {
+        guard let panel = app.panel, let out = ProcessInfo.processInfo.environment["CLIPSTACK_BENCH_SNAPDIR"] else { return [:] }
+        var files: [String] = []
+        func save(_ view: NSView?, _ name: String) {
+            guard let view, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                let path = (out as NSString).appendingPathComponent(name + ".png")
+                try? png.write(to: URL(fileURLWithPath: path))
+                files.append(path)
+            }
+        }
+        panel.show()
+        try? await Task.sleep(for: .milliseconds(600))
+        save(panel.panel.contentView, "panel")
+        app.model?.toggleMark(app.model?.rows.first?.id ?? 0)
+        app.model?.moveCursor(2)
+        if let id = app.model?.rows.dropFirst(2).first?.id { app.model?.toggleMark(id) }
+        try? await Task.sleep(for: .milliseconds(300))
+        save(panel.panel.contentView, "panel-marks")
+        panel.searchField.stringValue = "при"
+        app.model?.setQuery("при")
+        try? await Task.sleep(for: .milliseconds(400))
+        save(panel.panel.contentView, "panel-search")
+        panel.hide()
+        app.openSettings()
+        try? await Task.sleep(for: .milliseconds(800))
+        save(NSApp.windows.first { $0.title.contains("Настройки") }?.contentView, "settings")
+        app.showOnboarding()
+        try? await Task.sleep(for: .milliseconds(800))
+        save(NSApp.windows.first { $0.title.contains("Добро") }?.contentView, "onboarding")
+        Toast.show("Скопировано, нажмите ⌘V")
+        return ["files": files]
+    }
+
+    // MARK: - Долгий прогон: память под нагрузкой
+
+    static func soak(_ app: AppDelegate) async -> [String: Any] {
+        guard let processor = app.processor, let panel = app.panel, let model = app.model else { return [:] }
+        let env = ProcessInfo.processInfo.environment
+        let minutes = Double(env["CLIPSTACK_BENCH_MINUTES"] ?? "") ?? 5
+        let start = Date()
+        var memory: [[Double]] = []
+        var i = 0
+        let words = ["договор", "счёт", "привет", "server", "deploy", "реквизиты", "встреча", "отчёт"]
+        while Date().timeIntervalSince(start) < minutes * 60 {
+            // ~10 захватов в секунду: текст, иногда картинка
+            for _ in 0..<10 {
+                i += 1
+                var reps = [Representation(pbIndex: 0, uti: UTI.plainText,
+                                           data: Data("soak \(i) \(words[i % words.count]) \(String(repeating: "x", count: i % 500))".utf8))]
+                if i % 50 == 0, let png = make4K(seed: i) { reps = [Representation(pbIndex: 0, uti: UTI.png, data: png)] }
+                processor.submit(Snapshot(representations: reps, changeCount: i, source: nil, date: Date()))
+            }
+            if i % 100 == 0 {
+                panel.show()
+                model.setQuery(words[(i / 100) % words.count])
+                try? await Task.sleep(for: .milliseconds(200))
+                panel.hide()
+            }
+            if i % 300 == 0 {
+                processor.drain()
+                memory.append([Date().timeIntervalSince(start), Double(ProcessMemory.residentBytes()) / 1_048_576])
+            }
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        processor.drain()
+        // Простой после нагрузки (панель закрыта, срабатывает освобождение памяти)
+        for _ in 0..<6 {
+            try? await Task.sleep(for: .seconds(15))
+            memory.append([Date().timeIntervalSince(start), Double(ProcessMemory.residentBytes()) / 1_048_576])
+        }
+        return ["captures": i, "memorySeries": memory]
     }
 
     // MARK: - Захват (писатель — отдельный процесс scripts/bench-writer.swift)

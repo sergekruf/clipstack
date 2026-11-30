@@ -113,11 +113,11 @@ public final class Store: Sendable {
         var config = Configuration()
         config.label = "ClipStack"
         config.foreignKeysEnabled = true
-        config.maximumReaderCount = 3
+        config.maximumReaderCount = 2
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA synchronous = NORMAL")
-            // Кэш страниц по 4 МБ на соединение — укладываемся в бюджет памяти простоя.
-            try db.execute(sql: "PRAGMA cache_size = -4096")
+            // Кэш страниц по 2 МБ на соединение — укладываемся в бюджет памяти простоя.
+            try db.execute(sql: "PRAGMA cache_size = -2048")
         }
         pool = try DatabasePool(path: databaseURL.path, configuration: config)
         try Store.migrator.migrate(pool)
@@ -445,7 +445,10 @@ public final class Store: Sendable {
             clauses.append("item.id IN (SELECT rowid FROM item_fts WHERE item_fts MATCH ?)")
             args.append(phrase)
         case .short(let variants):
-            clauses.append("item.id IN (SELECT id FROM item ORDER BY sort_at DESC LIMIT \(SearchQuery.shortScanLimit))")
+            // Порог по sort_at вместо списка id: обход item_sort по убыванию останавливается на LIMIT совпадений.
+            clauses.append("""
+                item.sort_at >= coalesce((SELECT sort_at FROM item ORDER BY sort_at DESC LIMIT 1 OFFSET \(SearchQuery.shortScanLimit - 1)), -1e18)
+                """)
             var ors: [String] = []
             for v in variants {
                 ors.append("instr(item.text, ?) > 0")
@@ -725,6 +728,11 @@ public final class Store: Sendable {
     }
 
     // MARK: - Диагностика
+
+    /// Освобождает кэши SQLite (вызывается в простое).
+    public func releaseMemory() {
+        pool.releaseMemory()
+    }
 
     public func stats() throws -> StoreStats {
         let count = try self.count()

@@ -28,6 +28,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 18) {
             Text("ClipStack хранит историю буфера обмена только на этом Mac — без сети и аналитики.")
                 .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
             step(done: trusted, title: "Универсальный доступ",
                  text: "Нужен для автоматической вставки (⌘V) и мгновенного звука по ⌘C. Без него элемент просто кладётся в буфер.") {
                 Button("Открыть настройки") {
@@ -44,7 +45,7 @@ struct OnboardingView: View {
                 }
             }
             step(done: login, title: "Автозапуск", text: "Запускать ClipStack при входе в систему.") {
-                Toggle("", isOn: $login).labelsHidden()
+                Toggle("", isOn: $login).labelsHidden().toggleStyle(.switch)
                     .onChange(of: login) { _, on in
                         try? LoginItem.configure(launchAtLogin: on, restartAfterCrash: false)
                         login = LoginItem.isEnabled
