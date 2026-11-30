@@ -148,6 +148,7 @@ final class HistoryModel {
             cursor = 0
         }
         if !rows.isEmpty { cursor = min(cursor, rows.count - 1) } else { cursor = 0 }
+        if case .append = reason {} else { anchor = nil }
         onRowsChanged?(reason)
     }
 
@@ -206,9 +207,46 @@ final class HistoryModel {
 
     var cursorRow: ItemRow? { rows.indices.contains(cursor) ? rows[cursor] : nil }
 
+    /// Опорная строка для ⇧‑клика.
+    private(set) var anchor: Int?
+
     func moveCursor(_ delta: Int) {
         guard !rows.isEmpty else { return }
         cursor = max(0, min(rows.count - 1, cursor + delta))
+        anchor = cursor
+        onMarksChanged?()
+    }
+
+    /// Клик: выбрана только эта строка (для просмотра), отметки сняты.
+    func selectOnly(_ index: Int) {
+        guard rows.indices.contains(index) else { return }
+        marks = []
+        cursor = index
+        anchor = index
+        onMarksChanged?()
+    }
+
+    /// ⌘‑клик: добавить строку в набор или убрать. Если набора ещё нет, в него сначала попадает выбранная строка.
+    func commandToggle(_ index: Int) {
+        guard rows.indices.contains(index) else { return }
+        let id = rows[index].id
+        if marks.isEmpty, cursor != index, rows.indices.contains(cursor) {
+            mark(rows[cursor].id)
+        }
+        if let i = marks.firstIndex(of: id) { marks.remove(at: i) } else { mark(id) }
+        cursor = index
+        anchor = index
+        onMarksChanged?()
+    }
+
+    /// ⇧‑клик: отмечен весь интервал от опорной строки до нажатой (сверху вниз).
+    func markRange(to index: Int) {
+        guard rows.indices.contains(index) else { return }
+        let from = anchor.flatMap { rows.indices.contains($0) ? $0 : nil } ?? cursor
+        marks = []
+        for i in min(from, index)...max(from, index) { mark(rows[i].id) }
+        cursor = index
+        anchor = from
         onMarksChanged?()
     }
 

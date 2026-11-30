@@ -59,6 +59,8 @@ final class PanelController: NSObject {
     var onPaste: ((PasteExecutor.Request) -> Void)?
     var onOpenSettings: (() -> Void)?
     var onVisibilityChanged: ((Bool) -> Void)?
+    /// Рамка значка ClipStack в строке меню (в координатах экрана) — панель открывается под ним.
+    var statusItemFrame: (() -> NSRect?)?
 
     private let root = PanelRootView()
     private let searchIcon = NSImageView()
@@ -72,18 +74,17 @@ final class PanelController: NSObject {
     let table = PassiveTableView()
     private let preview = PreviewView()
     private let footerLeft = NSTextField(labelWithString: "")
-    private let footerRight = NSTextField(labelWithString: "↩ вставить   ⇧↩ без формата   ⌥↩ по одному   Tab отметить")
+    private let footerRight = NSTextField(labelWithString: "↩ вставить  ⇧↩ без формата  ⌘клик отметить  ⇧клик интервал")
     private let separatorV = NSBox()
     private let emptyLabel = NSTextField(labelWithString: "")
     private var keyMonitor: Any?
     private var pendingShowStart: UInt64?
-    private var lastClick: (id: Int64, wasAdded: Bool, time: TimeInterval)?
     private var chipsStale = true
 
     init(store: Store, model: HistoryModel) {
         self.store = store
         self.model = model
-        panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 860, height: 540),
+        panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
                              styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         super.init()
         configurePanel()
@@ -104,7 +105,9 @@ final class PanelController: NSObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isMovableByWindowBackground = true
-        panel.minSize = NSSize(width: 640, height: 400)
+        panel.minSize = NSSize(width: 560, height: 360)
+        // Размер, который пользователь задал мышью, сохраняется между запусками; положение — всегда у значка.
+        panel.setFrameAutosaveName("ClipStackHistoryPanel")
         panel.delegate = self
         panel.animationBehavior = .none
         // Цепочку фокуса не пересчитываем: в панели фокус всегда в поле поиска (иначе — раскладка каждой строки).
@@ -238,20 +241,20 @@ final class PanelController: NSObject {
         let searchH: CGFloat = 36
         var y = h - pad - searchH
         searchIcon.frame = NSRect(x: pad + 2, y: y + 7, width: 22, height: 22)
-        let buttonW: CGFloat = 130
+        let buttonW: CGFloat = 116
         pasteButton.frame = NSRect(x: w - pad - buttonW, y: y + 4, width: buttonW, height: 28)
         searchField.frame = NSRect(x: pad + 32, y: y + 5, width: w - pad * 2 - 32 - buttonW - 8, height: 26)
         y -= 32
-        let kindW = min(kindControl.fittingSize.width, w * 0.45)
+        let kindW = min(kindControl.fittingSize.width, w * 0.55)
         kindControl.frame = NSRect(x: pad, y: y + 3, width: kindW, height: 22)
-        let appW: CGFloat = 170, listW: CGFloat = 92
+        let appW: CGFloat = min(160, w * 0.22), listW: CGFloat = 86
         appPopup.frame = NSRect(x: w - pad - appW, y: y + 1, width: appW, height: 24)
         listMenuButton.frame = NSRect(x: appPopup.frame.minX - 6 - listW, y: y + 1, width: listW, height: 24)
         let chipsX = kindControl.frame.maxX + 10
         chipsStack.frame = NSRect(x: chipsX, y: y + 2, width: max(0, listMenuButton.frame.minX - 8 - chipsX), height: 24)
         let footerH: CGFloat = 26
-        footerLeft.frame = NSRect(x: pad, y: 7, width: w * 0.5 - pad, height: 16)
-        footerRight.frame = NSRect(x: w * 0.5, y: 7, width: w * 0.5 - pad, height: 16)
+        footerLeft.frame = NSRect(x: pad, y: 7, width: w * 0.42 - pad, height: 16)
+        footerRight.frame = NSRect(x: w * 0.42, y: 7, width: w * 0.58 - pad, height: 16)
         let bodyTop = y - 6
         let bodyBottom = footerH + 4
         let listW2 = floor(w * 0.44)
@@ -280,12 +283,7 @@ final class PanelController: NSObject {
         appPopup.selectItem(at: 0)
         if chipsStale { rebuildChips() }
         lap("controls")
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-        if let vf = screen?.visibleFrame {
-            let size = panel.frame.size
-            panel.setFrameOrigin(NSPoint(x: vf.midX - size.width / 2, y: vf.midY - size.height / 2 + vf.height * 0.08))
-        }
+        positionUnderStatusItem()
         installKeyMonitor()
         panel.orderFrontRegardless()
         lap("orderFront")
@@ -297,6 +295,25 @@ final class PanelController: NSObject {
         onVisibilityChanged?(true)
         Metrics.signposter.endInterval("panel.show", signpost)
         Metrics.shared.record("hotkey→panel", Metrics.ms(since: startedAt))
+    }
+
+    /// Под значком в строке меню; если значок не виден (спрятан за вырезом или другим менеджером строки меню) —
+    /// в правом верхнем углу экрана с курсором.
+    private func positionUnderStatusItem() {
+        let size = panel.frame.size
+        let anchor = statusItemFrame?().flatMap { $0.width > 0 ? $0 : nil }
+        let screen = anchor.flatMap { a in NSScreen.screens.first { $0.frame.intersects(a) } }
+            ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        guard let vf = screen?.visibleFrame else { return }
+        var x: CGFloat
+        if let a = anchor, vf.minX...vf.maxX ~= a.midX {
+            x = a.midX - size.width / 2
+        } else {
+            x = vf.maxX - size.width - 12
+        }
+        x = min(max(x, vf.minX + 8), vf.maxX - size.width - 8)
+        let y = max(vf.minY + 8, vf.maxY - size.height - 6)
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
     /// Прогрев: первая раскладка и отрисовка панели при запуске, чтобы первое открытие было тёплым.
@@ -441,14 +458,18 @@ final class PanelController: NSObject {
         paste()
     }
 
+    /// Клик — выбрать одну строку (посмотреть), ⌘‑клик — добавить в набор / убрать, ⇧‑клик — интервал.
     @objc private func rowClicked() {
         let row = table.clickedRow
         guard model.rows.indices.contains(row) else { return }
-        let id = model.rows[row].id
-        let wasMarked = model.marks.contains(id)
-        model.setCursor(row)
-        model.toggleMark(id)
-        lastClick = (id, !wasMarked, ProcessInfo.processInfo.systemUptime)
+        let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+        if flags.contains(.shift) {
+            model.markRange(to: row)
+        } else if flags.contains(.command) {
+            model.commandToggle(row)
+        } else {
+            model.selectOnly(row)
+        }
         panel.makeFirstResponder(searchField)
     }
 
@@ -456,8 +477,6 @@ final class PanelController: NSObject {
         let row = table.clickedRow
         guard model.rows.indices.contains(row) else { return }
         let r = model.rows[row]
-        // Первый клик двойного отметил строку — снимаем, вставляем только её.
-        if let lc = lastClick, lc.id == r.id, lc.wasAdded { model.unmark(r.id) }
         onPaste?(PasteExecutor.Request(items: [PasteCandidate(id: r.id, kind: r.kind)], startedAt: Metrics.now()))
     }
 

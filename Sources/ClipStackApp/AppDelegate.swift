@@ -129,6 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.monitor = monitor
         Task { await monitor.start() }
 
+        panel.statusItemFrame = { [weak self] in
+            guard let button = self?.statusItem?.button, let window = button.window else { return nil }
+            return window.convertToScreen(button.convert(button.bounds, to: nil))
+        }
         panel.onVisibilityChanged = { [weak self] visible in
             monitor.setPanelVisible(visible)
             self?.scheduleIdleTrim(panelVisible: visible)

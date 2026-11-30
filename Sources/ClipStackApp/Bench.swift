@@ -208,6 +208,9 @@ enum Bench {
         }
         panel.show()
         try? await Task.sleep(for: .milliseconds(600))
+        let geometry = ["panel": NSStringFromRect(panel.panel.frame),
+                        "statusItem": panel.statusItemFrame?().map(NSStringFromRect) ?? "нет",
+                        "screen": NSStringFromRect(panel.panel.screen?.visibleFrame ?? .zero)]
         save(panel.panel.contentView, "panel")
         app.model?.toggleMark(app.model?.rows.first?.id ?? 0)
         app.model?.moveCursor(2)
@@ -232,7 +235,7 @@ enum Bench {
         save(NSApp.windows.first { $0.title.contains("Добро") }?.contentView, "onboarding")
         Toast.show("Скопировано, нажмите ⌘V")
         // 0 = regular (есть в ⌘Tab), 1 = accessory (только строка меню)
-        return ["files": files, "policy": [before, opened, closed]]
+        return ["files": files, "policy": [before, opened, closed], "geometry": geometry]
     }
 
     // MARK: - Долгий прогон: память под нагрузкой
