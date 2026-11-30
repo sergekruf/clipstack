@@ -1,6 +1,7 @@
 import AppKit
 import ClipCore
 import ClipSystem
+import QuickLookThumbnailing
 
 /// Правая часть панели: текст целиком, картинка, список файлов, цвет или порядок отмеченных.
 @MainActor
@@ -12,6 +13,7 @@ final class PreviewView: NSView {
     private let marksStack = NSStackView()
     private let placeholder = NSTextField(labelWithString: "Нет элементов")
     private let swatch = NSView()
+    private let caption = NSTextField(labelWithString: "")
     private var token = 0
 
     var onUnmark: ((Int64) -> Void)?
@@ -64,6 +66,12 @@ final class PreviewView: NSView {
         swatch.layer?.borderWidth = 1
         swatch.layer?.borderColor = NSColor.separatorColor.cgColor
 
+        caption.font = .systemFont(ofSize: 11)
+        caption.textColor = .secondaryLabelColor
+        caption.alignment = .center
+        caption.lineBreakMode = .byTruncatingMiddle
+        caption.isHidden = true
+        addSubview(caption)
         for v in [textScroll, imageView, marksScroll, placeholder, swatch] {
             v.isHidden = true
             addSubview(v)
@@ -77,7 +85,9 @@ final class PreviewView: NSView {
         super.layout()
         textScroll.frame = bounds
         marksScroll.frame = bounds
-        imageView.frame = bounds.insetBy(dx: 16, dy: 16)
+        imageView.frame = caption.isHidden ? bounds.insetBy(dx: 16, dy: 16)
+            : NSRect(x: 16, y: 36, width: bounds.width - 32, height: bounds.height - 52)
+        caption.frame = NSRect(x: 12, y: 12, width: bounds.width - 24, height: 16)
         placeholder.frame = NSRect(x: 0, y: bounds.midY - 12, width: bounds.width, height: 24)
         swatch.frame = NSRect(x: bounds.midX - 80, y: bounds.midY - 40, width: 160, height: 120)
         if let doc = marksScroll.documentView {
@@ -87,6 +97,7 @@ final class PreviewView: NSView {
 
     private func showOnly(_ v: NSView?) {
         for s in [textScroll, imageView, marksScroll, placeholder, swatch] { s.isHidden = s !== v }
+        caption.isHidden = true
     }
 
     func showEmpty(_ message: String = "Нет элементов") {
@@ -127,9 +138,39 @@ final class PreviewView: NSView {
                     self.swatch.layer?.backgroundColor = ColorParser.color(detail.text ?? row.preview)?.cgColor
                     self.showOnly(self.swatch)
                 case .file:
-                    self.setText(detail.text ?? row.preview)
+                    let paths = (detail.text ?? "").split(separator: "\n").map(String.init)
+                    if paths.count == 1, FileManager.default.fileExists(atPath: paths[0]) {
+                        self.showFile(paths[0], token: t)
+                    } else {
+                        let missing = paths.filter { !FileManager.default.fileExists(atPath: $0) }
+                        let note = missing.isEmpty ? "" : "\n\nНе найдено на диске: \(missing.count)"
+                        self.setText((detail.text ?? row.preview) + note)
+                    }
                 default:
                     self.setText(detail.text ?? row.preview)
+                }
+            }
+        }
+    }
+
+    /// Один файл: миниатюра QuickLook (картинки, PDF, документы) и путь подписью.
+    private func showFile(_ path: String, token t: Int) {
+        imageView.image = NSWorkspace.shared.icon(forFile: path)
+        showOnly(imageView)
+        caption.stringValue = path
+        caption.isHidden = false
+        needsLayout = true
+        let scale = window?.backingScaleFactor ?? 2
+        let size = CGSize(width: max(bounds.width - 32, 64), height: max(bounds.height - 52, 64))
+        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size, scale: scale,
+                                                   representationTypes: .thumbnail)
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
+            guard let cg = rep?.cgImage else { return }
+            let image = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self, self.token == t else { return }
+                    self.imageView.image = image
                 }
             }
         }

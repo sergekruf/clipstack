@@ -206,8 +206,15 @@ enum Bench {
                 files.append(path)
             }
         }
+        if let file = ProcessInfo.processInfo.environment["CLIPSTACK_BENCH_FILE"], let store = app.store,
+           let c = Classifier.classify(Snapshot(representations: [Representation(pbIndex: 0, uti: UTI.fileURL,
+                                                                                  data: Data(URL(fileURLWithPath: file).absoluteString.utf8))],
+                                                changeCount: 0, source: nil, date: Date())) {
+            _ = try? store.ingest(c, source: nil)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
         panel.show()
-        try? await Task.sleep(for: .milliseconds(600))
+        try? await Task.sleep(for: .milliseconds(900))
         let geometry = ["panel": NSStringFromRect(panel.panel.frame),
                         "statusItem": panel.statusItemFrame?().map(NSStringFromRect) ?? "нет",
                         "screen": NSStringFromRect(panel.panel.screen?.visibleFrame ?? .zero)]
