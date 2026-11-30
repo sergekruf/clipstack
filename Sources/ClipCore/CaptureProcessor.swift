@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import os
 
@@ -9,11 +10,23 @@ public final class CaptureProcessor: Sendable {
     private let richText: Classifier.RichTextExtractor?
     private let queue = DispatchQueue(label: "local.clipstack.capture", qos: .userInitiated)
     private let log = Logger(subsystem: "local.clipstack", category: "capture")
+    /// Необязательный приёмник замеров этапов (имя, мс).
+    public let timing: (@Sendable (String, Double) -> Void)?
 
-    public init(store: Store, settings: SettingsStore, richText: Classifier.RichTextExtractor? = nil) {
+    public init(store: Store, settings: SettingsStore, richText: Classifier.RichTextExtractor? = nil,
+                timing: (@Sendable (String, Double) -> Void)? = nil) {
+        self.timing = timing
         self.store = store
         self.settings = settings
         self.richText = richText
+        // Прогрев ImageIO/HEIC: первая миниатюра иначе стоит ~1 с.
+        queue.async {
+            if let ctx = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+               let img = ctx.makeImage(), let png = ImageTools.encode(img, type: .png) {
+                _ = ImageTools.thumbnail(from: png, maxPixel: 32)
+            }
+        }
     }
 
     public func submit(_ snapshot: Snapshot, completion: (@Sendable (IngestResult?) -> Void)? = nil) {
@@ -26,9 +39,13 @@ public final class CaptureProcessor: Sendable {
     /// Синхронная обработка (используется очередью и тестами).
     @discardableResult
     public func process(_ snapshot: Snapshot) -> IngestResult? {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        defer { timing?("process.total", Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6) }
         guard let capture = Classifier.classify(snapshot, options: settings.current.captureOptions, richText: richText) else {
             return nil
         }
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        timing?("process.classify", Double(t1 - t0) / 1e6)
         if capture.kind == .image, let data = capture.imageData {
             let hash = capture.hash.hexString
             if !store.blobs.hasThumb(hash), let thumb = ImageTools.thumbnail(from: data) {
@@ -37,7 +54,10 @@ public final class CaptureProcessor: Sendable {
                 }
             }
         }
+        let t2 = DispatchTime.now().uptimeNanoseconds
+        timing?("process.thumbnail", Double(t2 - t1) / 1e6)
         do {
+            defer { timing?("process.ingest", Double(DispatchTime.now().uptimeNanoseconds - t2) / 1e6) }
             return try store.ingest(capture, source: snapshot.source, at: snapshot.date)
         } catch {
             log.error("Ошибка записи захвата: \(error.localizedDescription, privacy: .public)")

@@ -1,0 +1,898 @@
+import AppKit
+import ClipCore
+import ClipSystem
+
+/// Неактивирующая панель: целевое приложение остаётся активным, но панель принимает ввод.
+final class HistoryPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Таблица не забирает фокус у поля поиска.
+final class PassiveTableView: NSTableView {
+    override var acceptsFirstResponder: Bool { false }
+}
+
+/// Тип перетаскивания элементов истории внутри панели.
+extension NSPasteboard.PasteboardType {
+    static let clipItemIDs = NSPasteboard.PasteboardType("local.clipstack.item-ids")
+}
+
+/// Кнопка списка, на которую можно перетащить элементы.
+final class ListChip: NSButton {
+    var listID: Int64 = 0
+    var onDrop: ((Int64, [Int64]) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.clipItemIDs])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        highlight(true)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        highlight(false)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        highlight(false)
+        guard let s = sender.draggingPasteboard.string(forType: .clipItemIDs) else { return false }
+        let ids = s.split(separator: ",").compactMap { Int64($0) }
+        onDrop?(listID, ids)
+        return !ids.isEmpty
+    }
+}
+
+@MainActor
+final class PanelController: NSObject {
+    let panel: HistoryPanel
+    let model: HistoryModel
+    private let store: Store
+
+    /// Вставка/копирование — выполняет AppDelegate через PasteExecutor.
+    var onPaste: ((PasteExecutor.Request) -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onVisibilityChanged: ((Bool) -> Void)?
+
+    private let root = PanelRootView()
+    private let searchIcon = NSImageView()
+    let searchField = NSTextField()
+    private let pasteButton = NSButton(title: "Вставить", target: nil, action: nil)
+    private let kindControl = NSSegmentedControl()
+    private let chipsStack = NSStackView()
+    private let listMenuButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let appPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let scroll = NSScrollView()
+    let table = PassiveTableView()
+    private let preview = PreviewView()
+    private let footerLeft = NSTextField(labelWithString: "")
+    private let footerRight = NSTextField(labelWithString: "↩ вставить   ⇧↩ без формата   ⌥↩ по одному   Tab отметить")
+    private let separatorV = NSBox()
+    private var keyMonitor: Any?
+    private var pendingShowStart: UInt64?
+    private var lastClick: (id: Int64, wasAdded: Bool, time: TimeInterval)?
+    private var chipsStale = true
+
+    init(store: Store, model: HistoryModel) {
+        self.store = store
+        self.model = model
+        panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 860, height: 540),
+                             styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
+        super.init()
+        configurePanel()
+        configureViews()
+        model.onRowsChanged = { [weak self] reason in self?.rowsChanged(reason) }
+        model.onMarksChanged = { [weak self] in self?.marksChanged() }
+        model.onMetaChanged = { [weak self] in self?.rebuildMeta() }
+    }
+
+    // MARK: - Окно
+
+    private func configurePanel() {
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.hidesOnDeactivate = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
+        panel.minSize = NSSize(width: 640, height: 400)
+        panel.delegate = self
+        panel.animationBehavior = .none
+        panel.isReleasedWhenClosed = false
+
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = 20
+        glass.contentView = root
+        panel.contentView = glass
+    }
+
+    private func configureViews() {
+        root.controller = self
+        searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        searchIcon.contentTintColor = .secondaryLabelColor
+        searchIcon.symbolConfiguration = .init(pointSize: 17, weight: .medium)
+
+        searchField.placeholderString = "Поиск…"
+        searchField.isBordered = false
+        searchField.drawsBackground = false
+        searchField.focusRingType = .none
+        searchField.font = .systemFont(ofSize: 20)
+        searchField.delegate = self
+        searchField.cell?.usesSingleLineMode = true
+        searchField.cell?.isScrollable = true
+
+        pasteButton.bezelStyle = .push
+        pasteButton.target = self
+        pasteButton.action = #selector(pasteButtonClicked)
+        pasteButton.refusesFirstResponder = true
+        pasteButton.keyEquivalent = ""
+
+        kindControl.segmentCount = HistoryModel.KindFilter.allCases.count
+        for k in HistoryModel.KindFilter.allCases {
+            kindControl.setLabel(k.title, forSegment: k.rawValue)
+            kindControl.setWidth(0, forSegment: k.rawValue)
+        }
+        kindControl.trackingMode = .selectOne
+        kindControl.selectedSegment = 0
+        kindControl.segmentStyle = .automatic
+        kindControl.controlSize = .small
+        kindControl.target = self
+        kindControl.action = #selector(kindChanged)
+        kindControl.refusesFirstResponder = true
+
+        chipsStack.orientation = .horizontal
+        chipsStack.spacing = 4
+
+        listMenuButton.controlSize = .small
+        listMenuButton.bezelStyle = .push
+        listMenuButton.refusesFirstResponder = true
+        listMenuButton.menu?.delegate = self
+
+        appPopup.controlSize = .small
+        appPopup.refusesFirstResponder = true
+        appPopup.target = self
+        appPopup.action = #selector(appChanged)
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.backgroundColor = .clear
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.style = .plain
+        table.selectionHighlightStyle = .regular
+        table.allowsEmptySelection = true
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.action = #selector(rowClicked)
+        table.doubleAction = #selector(rowDoubleClicked)
+        table.usesAutomaticRowHeights = false
+        table.registerForDraggedTypes([.clipItemIDs])
+        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        table.setDraggingSourceOperationMask([], forLocal: false)
+        let menu = NSMenu()
+        menu.delegate = self
+        table.menu = menu
+
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
+                                               object: scroll.contentView)
+
+        preview.onUnmark = { [weak self] id in self?.model.unmark(id) }
+        preview.onDetail = { [weak self] d in self?.updateFooter(d) }
+
+        separatorV.boxType = .separator
+
+        footerLeft.font = .systemFont(ofSize: 11)
+        footerLeft.textColor = .secondaryLabelColor
+        footerLeft.lineBreakMode = .byTruncatingTail
+        footerRight.font = .systemFont(ofSize: 11)
+        footerRight.textColor = .tertiaryLabelColor
+        footerRight.alignment = .right
+        footerRight.lineBreakMode = .byTruncatingHead
+
+        for v in [searchIcon, searchField, pasteButton, kindControl, chipsStack, listMenuButton, appPopup, scroll,
+                  separatorV, preview, footerLeft, footerRight] as [NSView] {
+            root.addSubview(v)
+        }
+        rebuildMeta()
+        updatePasteButton()
+    }
+
+    func layoutViews(in bounds: NSRect) {
+        let pad: CGFloat = 14
+        let w = bounds.width, h = bounds.height
+        let searchH: CGFloat = 36
+        var y = h - pad - searchH
+        searchIcon.frame = NSRect(x: pad + 2, y: y + 7, width: 22, height: 22)
+        let buttonW: CGFloat = 130
+        pasteButton.frame = NSRect(x: w - pad - buttonW, y: y + 4, width: buttonW, height: 28)
+        searchField.frame = NSRect(x: pad + 32, y: y + 5, width: w - pad * 2 - 32 - buttonW - 8, height: 26)
+        y -= 32
+        let kindW = min(kindControl.fittingSize.width, w * 0.45)
+        kindControl.frame = NSRect(x: pad, y: y + 3, width: kindW, height: 22)
+        let appW: CGFloat = 170, listW: CGFloat = 92
+        appPopup.frame = NSRect(x: w - pad - appW, y: y + 1, width: appW, height: 24)
+        listMenuButton.frame = NSRect(x: appPopup.frame.minX - 6 - listW, y: y + 1, width: listW, height: 24)
+        let chipsX = kindControl.frame.maxX + 10
+        chipsStack.frame = NSRect(x: chipsX, y: y + 2, width: max(0, listMenuButton.frame.minX - 8 - chipsX), height: 24)
+        let footerH: CGFloat = 26
+        footerLeft.frame = NSRect(x: pad, y: 7, width: w * 0.5 - pad, height: 16)
+        footerRight.frame = NSRect(x: w * 0.5, y: 7, width: w * 0.5 - pad, height: 16)
+        let bodyTop = y - 6
+        let bodyBottom = footerH + 4
+        let listW2 = floor(w * 0.44)
+        scroll.frame = NSRect(x: 0, y: bodyBottom, width: listW2, height: bodyTop - bodyBottom)
+        separatorV.frame = NSRect(x: listW2, y: bodyBottom, width: 1, height: bodyTop - bodyBottom)
+        preview.frame = NSRect(x: listW2 + 1, y: bodyBottom, width: w - listW2 - 1, height: bodyTop - bodyBottom)
+    }
+
+    // MARK: - Показ и скрытие
+
+    var isVisible: Bool { panel.isVisible }
+
+    func toggle(startedAt: UInt64 = Metrics.now()) {
+        if panel.isVisible { hide() } else { show(startedAt: startedAt) }
+    }
+
+    func show(startedAt: UInt64 = Metrics.now()) {
+        let signpost = Metrics.signposter.beginInterval("panel.show")
+        var t = Metrics.now()
+        func lap(_ name: String) { Metrics.shared.record("show." + name, Metrics.ms(since: t)); t = Metrics.now() }
+        model.resetForShow()
+        lap("reset")
+        searchField.stringValue = ""
+        kindControl.selectedSegment = 0
+        appPopup.selectItem(at: 0)
+        if chipsStale { rebuildChips() }
+        lap("controls")
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        if let vf = screen?.visibleFrame {
+            let size = panel.frame.size
+            panel.setFrameOrigin(NSPoint(x: vf.midX - size.width / 2, y: vf.midY - size.height / 2 + vf.height * 0.08))
+        }
+        installKeyMonitor()
+        panel.orderFrontRegardless()
+        lap("orderFront")
+        panel.makeKey()
+        panel.makeFirstResponder(searchField)
+        lap("makeKey")
+        panel.displayIfNeeded()
+        lap("display")
+        onVisibilityChanged?(true)
+        Metrics.signposter.endInterval("panel.show", signpost)
+        Metrics.shared.record("hotkey→panel", Metrics.ms(since: startedAt))
+    }
+
+    /// Прогрев: первая раскладка и отрисовка панели при запуске, чтобы первое открытие было тёплым.
+    func prewarm() {
+        model.resetForShow()
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        panel.layoutIfNeeded()
+        panel.displayIfNeeded()
+        panel.orderOut(nil)
+        panel.alphaValue = 1
+    }
+
+    func hide() {
+        guard panel.isVisible else { return }
+        removeKeyMonitor()
+        panel.orderOut(nil)
+        onVisibilityChanged?(false)
+    }
+
+    // MARK: - Клавиши
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let handled: Bool = MainActor.assumeIsolated {
+                guard let self, self.panel.isKeyWindow, event.window === self.panel else { return false }
+                return self.handleKeyEquivalent(event)
+            }
+            return handled ? nil : event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
+    /// ⌘-сочетания панели (раздел 8). Возвращает true, если событие обработано.
+    func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.command), !flags.contains(.control) else { return false }
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        switch event.keyCode {
+        case 8: // C
+            if let editor = searchField.currentEditor(), editor.selectedRange.length > 0 { return false }
+            paste(copyOnly: true)
+            return true
+        case 35: // P
+            togglePin()
+            return true
+        case 51, 117: // ⌫, Delete
+            deleteSelection()
+            return true
+        case 43: // ,
+            hide()
+            onOpenSettings?()
+            return true
+        default:
+            break
+        }
+        if let n = Int(key), (1...9).contains(n), !flags.contains(.shift) {
+            pasteRow(at: n - 1)
+            return true
+        }
+        if key == "w" {
+            hide()
+            return true
+        }
+        return false
+    }
+
+    func handleCommand(_ selector: Selector) -> Bool {
+        let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+        switch selector {
+        case #selector(NSResponder.moveUp(_:)): model.moveCursor(-1)
+        case #selector(NSResponder.moveDown(_:)): model.moveCursor(1)
+        case #selector(NSResponder.moveUpAndModifySelection(_:)): model.extendMark(-1)
+        case #selector(NSResponder.moveDownAndModifySelection(_:)): model.extendMark(1)
+        case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)): model.moveCursor(-10)
+        case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)): model.moveCursor(10)
+        case #selector(NSResponder.insertTab(_:)): model.markCursorAndAdvance()
+        case #selector(NSResponder.insertNewline(_:)):
+            paste(plainText: flags.contains(.shift), forceSequential: flags.contains(.option))
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            paste(plainText: flags.contains(.shift), forceSequential: true)
+        case #selector(NSResponder.cancelOperation(_:)): escape()
+        default: return false
+        }
+        return true
+    }
+
+    /// Esc: снять отметки → очистить поиск → закрыть панель.
+    func escape() {
+        if !model.marks.isEmpty {
+            model.clearMarks()
+        } else if !searchField.stringValue.isEmpty {
+            searchField.stringValue = ""
+            model.setQuery("")
+        } else {
+            hide()
+        }
+    }
+
+    // MARK: - Действия
+
+    private func paste(plainText: Bool = false, forceSequential: Bool = false, copyOnly: Bool = false) {
+        let items = model.pasteCandidates()
+        guard !items.isEmpty else { return }
+        onPaste?(PasteExecutor.Request(items: items, plainText: plainText, forceSequential: forceSequential,
+                                       copyOnly: copyOnly, startedAt: eventStart()))
+    }
+
+    private func pasteRow(at index: Int) {
+        guard model.rows.indices.contains(index) else { return }
+        let r = model.rows[index]
+        onPaste?(PasteExecutor.Request(items: [PasteCandidate(id: r.id, kind: r.kind)], startedAt: eventStart()))
+    }
+
+    /// Момент нажатия клавиши в шкале uptime (для бюджета «Enter → вставка»).
+    private func eventStart() -> UInt64 {
+        guard let ts = NSApp.currentEvent?.timestamp, ts > 0 else { return Metrics.now() }
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let ageNs = UInt64(max(0, nowUptime - ts) * 1e9)
+        return Metrics.now() &- ageNs
+    }
+
+    @objc private func pasteButtonClicked() {
+        paste()
+    }
+
+    @objc private func rowClicked() {
+        let row = table.clickedRow
+        guard model.rows.indices.contains(row) else { return }
+        let id = model.rows[row].id
+        let wasMarked = model.marks.contains(id)
+        model.setCursor(row)
+        model.toggleMark(id)
+        lastClick = (id, !wasMarked, ProcessInfo.processInfo.systemUptime)
+        panel.makeFirstResponder(searchField)
+    }
+
+    @objc private func rowDoubleClicked() {
+        let row = table.clickedRow
+        guard model.rows.indices.contains(row) else { return }
+        let r = model.rows[row]
+        // Первый клик двойного отметил строку — снимаем, вставляем только её.
+        if let lc = lastClick, lc.id == r.id, lc.wasAdded { model.unmark(r.id) }
+        onPaste?(PasteExecutor.Request(items: [PasteCandidate(id: r.id, kind: r.kind)], startedAt: Metrics.now()))
+    }
+
+    /// Строки, к которым относится действие: отмеченные, иначе под курсором (или под правым кликом).
+    private func targetRows(clicked: Bool = false) -> [ItemRow] {
+        if clicked, model.rows.indices.contains(table.clickedRow) {
+            let r = model.rows[table.clickedRow]
+            if model.marks.contains(r.id) { return model.markedRows() }
+            return [r]
+        }
+        if !model.marks.isEmpty { return model.markedRows() }
+        return model.cursorRow.map { [$0] } ?? []
+    }
+
+    private func togglePin(clicked: Bool = false) {
+        let rows = targetRows(clicked: clicked)
+        guard !rows.isEmpty else { return }
+        let pin = !rows.allSatisfy(\.isPinned)
+        let store = self.store
+        Task.detached { for r in rows { try? store.setPinned(r.id, pin) } }
+    }
+
+    private func deleteSelection(clicked: Bool = false) {
+        let ids = targetRows(clicked: clicked).map(\.id)
+        guard !ids.isEmpty else { return }
+        for id in ids { model.unmark(id) }
+        let store = self.store
+        Task.detached { try? store.delete(ids) }
+    }
+
+    @objc private func kindChanged() {
+        model.kindFilter = HistoryModel.KindFilter(rawValue: kindControl.selectedSegment) ?? .all
+        model.reload()
+        panel.makeFirstResponder(searchField)
+    }
+
+    @objc private func appChanged() {
+        model.appFilter = appPopup.selectedItem?.representedObject as? Int64
+        model.reload()
+        panel.makeFirstResponder(searchField)
+    }
+
+    @objc private func chipClicked(_ sender: ListChip) {
+        model.listFilter = model.listFilter == sender.listID ? nil : sender.listID
+        rebuildChips()
+        model.reload()
+        panel.makeFirstResponder(searchField)
+    }
+
+    @objc private func scrolled() {
+        let visible = table.rows(in: scroll.contentView.bounds)
+        model.loadMoreIfNeeded(visibleRow: visible.location + visible.length)
+    }
+
+    // MARK: - Обновление интерфейса
+
+    private var previewWork: DispatchWorkItem?
+
+    /// При наборе превью обновляется после паузы 60 мс — раскладка длинного текста не тормозит следующий символ.
+    private func schedulePreview(debounce: Bool) {
+        previewWork?.cancel()
+        guard debounce else { refreshPreview(); return }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.refreshPreview() } }
+        previewWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+    }
+
+    private func rowsChanged(_ reason: HistoryModel.ChangeReason) {
+        table.reloadData()
+        syncSelection(scroll: reason != .append)
+        if case .search(let started) = reason {
+            schedulePreview(debounce: true)
+            Metrics.shared.record("search", Metrics.ms(since: started))
+        } else if reason != .append {
+            schedulePreview(debounce: false)
+        }
+        if case .capture = reason, panel.isVisible {
+            panel.displayIfNeeded()
+            CaptureClock.shared.recordVisible()
+            if let first = model.rows.first { model.onVisibleCapture?(first.preview) }
+        }
+    }
+
+    private func marksChanged() {
+        let visible = table.rows(in: scroll.contentView.bounds)
+        let range = max(0, visible.location - 1)..<min(model.rows.count, visible.location + visible.length + 1)
+        for i in range { configureVisibleCell(at: i) }
+        syncSelection(scroll: true)
+        schedulePreview(debounce: false)
+        updatePasteButton()
+    }
+
+    private func syncSelection(scroll: Bool) {
+        if model.rows.isEmpty {
+            table.deselectAll(nil)
+        } else {
+            table.selectRowIndexes(IndexSet(integer: model.cursor), byExtendingSelection: false)
+            if scroll { table.scrollRowToVisible(model.cursor) }
+        }
+    }
+
+    private func configureVisibleCell(at row: Int) {
+        guard model.rows.indices.contains(row) else { return }
+        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ItemCellView {
+            configure(cell, row: row)
+        }
+        if let rv = table.rowView(atRow: row, makeIfNecessary: false) as? ItemRowView {
+            rv.isMarked = model.marks.contains(model.rows[row].id)
+        }
+    }
+
+    private func refreshPreview() {
+        if model.marks.count > 1 {
+            preview.showMarks(model.markedRows()) { [weak self] r in r.appID.flatMap { self?.model.apps[$0]?.name } }
+        } else if let row = model.cursorRow {
+            preview.showItem(row, store: store)
+        } else {
+            preview.showEmpty(model.queryText.isEmpty ? "История пуста — скопируйте что-нибудь" : "Ничего не найдено")
+        }
+    }
+
+    private func updatePasteButton() {
+        let n = model.marks.count
+        pasteButton.title = n > 0 ? "Вставить (\(n))" : "Вставить"
+    }
+
+    private func updateFooter(_ d: ItemDetail?) {
+        guard let d else {
+            footerLeft.stringValue = model.marks.count > 1 ? "Отмечено: \(model.marks.count)" : ""
+            return
+        }
+        var parts: [String] = []
+        if let app = d.appName { parts.append(app) }
+        parts.append(ItemCellView.relative(d.row.sortAt))
+        switch d.row.kind {
+        case .image:
+            if let w = d.row.width, let h = d.row.height { parts.append("\(w)×\(h)") }
+            parts.append(ByteCountFormatter.string(fromByteCount: Int64(d.byteSize), countStyle: .file))
+        case .file:
+            let n = d.text?.split(separator: "\n").count ?? 1
+            parts.append("\(n) \(n == 1 ? "файл" : "файлов")")
+            if let first = d.text?.split(separator: "\n").first { FilePathCache.shared.set(String(first), for: d.row.id) }
+        default:
+            let count = d.text?.count ?? 0
+            parts.append("\(count.formatted(.number.locale(Locale(identifier: "ru_RU")))) символов")
+        }
+        if d.copyCount > 1 { parts.append("скопировано \(d.copyCount)×") }
+        footerLeft.stringValue = parts.joined(separator: " · ")
+    }
+
+    func rebuildMeta() {
+        let apps = model.appList
+        appPopup.removeAllItems()
+        appPopup.addItem(withTitle: "Все приложения")
+        appPopup.lastItem?.representedObject = nil
+        for a in apps {
+            appPopup.addItem(withTitle: a.name)
+            appPopup.lastItem?.representedObject = a.id
+            appPopup.lastItem?.image = ImageCache.shared.appIcon(bundleID: a.bundleID)
+        }
+        if let f = model.appFilter, let i = appPopup.itemArray.firstIndex(where: { ($0.representedObject as? Int64) == f }) {
+            appPopup.selectItem(at: i)
+        }
+        chipsStale = true
+        if panel.isVisible { rebuildChips() }
+        rebuildListMenu()
+    }
+
+    private func rebuildChips() {
+        chipsStale = false
+        for v in chipsStack.arrangedSubviews { v.removeFromSuperview() }
+        for l in model.lists {
+            let chip = ListChip(frame: .zero)
+            chip.title = l.name
+            chip.listID = l.id
+            chip.bezelStyle = .push
+            chip.controlSize = .small
+            chip.setButtonType(.pushOnPushOff)
+            chip.state = model.listFilter == l.id ? .on : .off
+            chip.refusesFirstResponder = true
+            chip.target = self
+            chip.action = #selector(chipClicked(_:))
+            chip.onDrop = { [weak self] listID, ids in self?.addToList(listID, ids) }
+            chipsStack.addArrangedSubview(chip)
+        }
+    }
+
+    private func rebuildListMenu() {
+        guard let menu = listMenuButton.menu else { return }
+        menu.removeAllItems()
+        menu.addItem(withTitle: "Списки", action: nil, keyEquivalent: "")
+        let new = menu.addItem(withTitle: "Новый список…", action: #selector(newListMenu), keyEquivalent: "")
+        new.target = self
+        if let current = model.listFilter, let l = model.lists.first(where: { $0.id == current }) {
+            menu.addItem(.separator())
+            let r = menu.addItem(withTitle: "Переименовать «\(l.name)»…", action: #selector(renameList), keyEquivalent: "")
+            r.target = self
+            let d = menu.addItem(withTitle: "Удалить «\(l.name)»", action: #selector(deleteList), keyEquivalent: "")
+            d.target = self
+        }
+    }
+
+    // MARK: - Списки и названия
+
+    private func addToList(_ listID: Int64, _ ids: [Int64]) {
+        let store = self.store
+        Task.detached { try? store.addToList(listID, items: ids) }
+    }
+
+    private func ask(_ title: String, initial: String = "", confirm: String = "Готово", completion: @escaping (String) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.addButton(withTitle: confirm)
+        alert.addButton(withTitle: "Отмена")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = initial
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: panel) { [weak self] response in
+            MainActor.assumeIsolated {
+                if response == .alertFirstButtonReturn {
+                    let v = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    completion(v)
+                }
+                if let self { self.panel.makeKey(); self.panel.makeFirstResponder(self.searchField) }
+            }
+        }
+    }
+
+    @objc private func newListMenu() {
+        newList(adding: [])
+    }
+
+    private func newList(adding ids: [Int64]) {
+        ask("Новый список") { [weak self] name in
+            guard !name.isEmpty, let self else { return }
+            let store = self.store
+            Task.detached {
+                if let id = try? store.createList(name: name), !ids.isEmpty { try? store.addToList(id, items: ids) }
+            }
+        }
+    }
+
+    @objc private func renameList() {
+        guard let id = model.listFilter, let l = model.lists.first(where: { $0.id == id }) else { return }
+        ask("Название списка", initial: l.name) { [weak self] name in
+            guard !name.isEmpty, let store = self?.store else { return }
+            Task.detached { try? store.renameList(id, name: name) }
+        }
+    }
+
+    @objc private func deleteList() {
+        guard let id = model.listFilter else { return }
+        model.listFilter = nil
+        let store = self.store
+        Task.detached { try? store.deleteList(id) }
+        model.reload()
+    }
+
+    private func renameItem(_ row: ItemRow) {
+        ask("Название элемента", initial: row.title ?? "") { [weak self] name in
+            guard let store = self?.store else { return }
+            Task.detached { try? store.setTitle(row.id, name.isEmpty ? nil : name) }
+        }
+    }
+
+    // MARK: - Контекстное меню (действия)
+
+    @objc fileprivate func menuPaste(_ sender: NSMenuItem) {
+        let rows = targetRows(clicked: true)
+        onPaste?(PasteExecutor.Request(items: rows.map { PasteCandidate(id: $0.id, kind: $0.kind) },
+                                       plainText: sender.tag == 1, copyOnly: sender.tag == 2))
+    }
+
+    @objc fileprivate func menuPin(_ sender: NSMenuItem) { togglePin(clicked: true) }
+    @objc fileprivate func menuDelete(_ sender: NSMenuItem) { deleteSelection(clicked: true) }
+
+    @objc fileprivate func menuRename(_ sender: NSMenuItem) {
+        if let r = targetRows(clicked: true).first { renameItem(r) }
+    }
+
+    @objc fileprivate func menuAddToList(_ sender: NSMenuItem) {
+        let ids = targetRows(clicked: true).map(\.id)
+        if let listID = sender.representedObject as? Int64 {
+            addToList(listID, ids)
+        } else {
+            newList(adding: ids)
+        }
+    }
+
+    @objc fileprivate func menuRemoveFromList(_ sender: NSMenuItem) {
+        guard let listID = model.listFilter else { return }
+        let ids = targetRows(clicked: true).map(\.id)
+        let store = self.store
+        Task.detached { try? store.removeFromList(listID, items: ids) }
+    }
+
+    fileprivate func configure(_ cell: ItemCellView, row: Int) {
+        let r = model.rows[row]
+        let thumb = r.kind == .image ? store.blobs.thumbURL(r.hashHex) : nil
+        var path: String?
+        if r.kind == .file {
+            path = FilePathCache.shared.path(for: r.id)
+            if path == nil { loadFilePath(r.id) }
+        }
+        cell.configure(row: r, number: model.markNumber(for: r.id), appName: r.appID.flatMap { model.apps[$0]?.name },
+                       position: row, thumbURL: thumb, filePath: path)
+    }
+
+    private var loadingPaths: Set<Int64> = []
+
+    private func loadFilePath(_ id: Int64) {
+        guard !loadingPaths.contains(id) else { return }
+        loadingPaths.insert(id)
+        let store = self.store
+        Task.detached(priority: .utility) {
+            let text = try? store.detail(id: id)?.text
+            await MainActor.run {
+                self.loadingPaths.remove(id)
+                guard let first = text?.split(separator: "\n").first else { return }
+                FilePathCache.shared.set(String(first), for: id)
+                if let row = self.model.rows.firstIndex(where: { $0.id == id }) { self.configureVisibleCell(at: row) }
+            }
+        }
+    }
+}
+
+// MARK: - Таблица
+
+extension PanelController: NSTableViewDataSource, NSTableViewDelegate {
+    func numberOfRows(in tableView: NSTableView) -> Int { model.rows.count }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        model.rows.indices.contains(row) && model.rows[row].kind == .image ? ItemCellView.imageHeight : ItemCellView.textHeight
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let cell = (tableView.makeView(withIdentifier: ItemCellView.identifier, owner: nil) as? ItemCellView) ?? ItemCellView(frame: .zero)
+        configure(cell, row: row)
+        return cell
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rv = ItemRowView()
+        rv.isMarked = model.rows.indices.contains(row) && model.marks.contains(model.rows[row].id)
+        return rv
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { true }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        let sel = table.selectedRow
+        if sel >= 0, sel != model.cursor { model.setCursor(sel) }
+    }
+
+    // Перетаскивание: на название списка и ручной порядок внутри списка.
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        guard model.rows.indices.contains(row) else { return nil }
+        let id = model.rows[row].id
+        let ids = model.marks.contains(id) ? model.marks : [id]
+        let item = NSPasteboardItem()
+        item.setString(ids.map(String.init).joined(separator: ","), forType: .clipItemIDs)
+        return item
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
+                   proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+        guard model.listFilter != nil, info.draggingSource as? NSTableView === table else { return [] }
+        tableView.setDropRow(row, dropOperation: .above)
+        return .move
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
+                   dropOperation: NSTableView.DropOperation) -> Bool {
+        guard let listID = model.listFilter, let s = info.draggingPasteboard.string(forType: .clipItemIDs) else { return false }
+        let moving = s.split(separator: ",").compactMap { Int64($0) }
+        var order = model.rows.map(\.id)
+        let before = order.prefix(row).filter { !moving.contains($0) }.count
+        order.removeAll { moving.contains($0) }
+        order.insert(contentsOf: moving, at: min(before, order.count))
+        let store = self.store
+        Task.detached { try? store.reorderList(listID, orderedItems: order) }
+        return true
+    }
+}
+
+// MARK: - Поле поиска
+
+extension PanelController: NSTextFieldDelegate {
+    func controlTextDidChange(_ obj: Notification) {
+        model.setQuery(searchField.stringValue, startedAt: Metrics.now())
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        handleCommand(commandSelector)
+    }
+}
+
+// MARK: - Окно
+
+extension PanelController: NSWindowDelegate {
+    func windowDidResignKey(_ notification: Notification) {
+        // Закрываемся при потере фокуса, но не из-за собственного листа (переименование и т. п.).
+        guard panel.attachedSheet == nil else { return }
+        hide()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        root.needsLayout = true
+    }
+}
+
+// MARK: - Меню
+
+extension PanelController: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === listMenuButton.menu {
+            rebuildListMenu()
+            return
+        }
+        menu.removeAllItems()
+        let rows = targetRows(clicked: true)
+        guard !rows.isEmpty else { return }
+        let suffix = rows.count > 1 ? " (\(rows.count))" : ""
+        func add(_ title: String, _ action: Selector, tag: Int = 0) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.tag = tag
+            return item
+        }
+        _ = add("Вставить" + suffix, #selector(menuPaste(_:)))
+        _ = add("Вставить без форматирования" + suffix, #selector(menuPaste(_:)), tag: 1)
+        _ = add("Скопировать" + suffix, #selector(menuPaste(_:)), tag: 2)
+        menu.addItem(.separator())
+        _ = add(rows.allSatisfy(\.isPinned) ? "Открепить" : "Закрепить", #selector(menuPin(_:)))
+        if rows.count == 1 { _ = add("Задать название…", #selector(menuRename(_:))) }
+        let listsItem = NSMenuItem(title: "Добавить в список", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for l in model.lists {
+            let i = sub.addItem(withTitle: l.name, action: #selector(menuAddToList(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = l.id
+        }
+        if !model.lists.isEmpty { sub.addItem(.separator()) }
+        let n = sub.addItem(withTitle: "Новый список…", action: #selector(menuAddToList(_:)), keyEquivalent: "")
+        n.target = self
+        listsItem.submenu = sub
+        menu.addItem(listsItem)
+        if model.listFilter != nil { _ = add("Убрать из списка", #selector(menuRemoveFromList(_:))) }
+        menu.addItem(.separator())
+        _ = add("Удалить из истории" + suffix, #selector(menuDelete(_:)))
+    }
+}
+
+/// Корневой вид панели: раскладка фреймами.
+final class PanelRootView: NSView {
+    weak var controller: PanelController?
+
+    override func layout() {
+        super.layout()
+        MainActor.assumeIsolated { controller?.layoutViews(in: bounds) }
+    }
+}
+
+extension HistoryModel.ChangeReason: Equatable {
+    static func == (a: Self, b: Self) -> Bool {
+        switch (a, b) {
+        case (.reload, .reload), (.append, .append), (.capture, .capture), (.search, .search): true
+        default: false
+        }
+    }
+}

@@ -113,9 +113,11 @@ public final class Store: Sendable {
         var config = Configuration()
         config.label = "ClipStack"
         config.foreignKeysEnabled = true
-        config.maximumReaderCount = 4
+        config.maximumReaderCount = 3
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            // Кэш страниц по 4 МБ на соединение — укладываемся в бюджет памяти простоя.
+            try db.execute(sql: "PRAGMA cache_size = -4096")
         }
         pool = try DatabasePool(path: databaseURL.path, configuration: config)
         try Store.migrator.migrate(pool)
