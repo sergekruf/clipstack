@@ -23,6 +23,8 @@ final class ItemCellView: NSTableCellView {
     private var iconImage: NSImage?
     private var iconIsTemplate = true
     private var swatchColor: NSColor?
+    /// Ключ уже показанной миниатюры: при перенастройке той же строки картинка не сбрасывается на заглушку.
+    private var loadedKey: String?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -54,39 +56,56 @@ final class ItemCellView: NSTableCellView {
         iconIsTemplate = true
         switch row.kind {
         case .image:
-            iconImage = ImageCache.shared.cached("thumb:" + row.hashHex) ?? Symbols.image("photo")
-            iconIsTemplate = ImageCache.shared.cached("thumb:" + row.hashHex) == nil
-            if iconIsTemplate, let thumbURL {
-                let id = row.id
-                ImageCache.shared.thumbnail(url: thumbURL, key: row.hashHex) { [weak self] img in
-                    guard let self, self.rowID == id, let img else { return }
-                    self.iconImage = img
-                    self.iconIsTemplate = false
-                    self.needsDisplay = true
-                }
+            showImage(key: "thumb:" + row.hashHex, placeholder: "photo", id: row.id) { done in
+                guard let thumbURL else { return }
+                ImageCache.shared.thumbnail(url: thumbURL, key: row.hashHex, completion: done)
             }
         case .file:
-            iconImage = filePath.flatMap { ImageCache.shared.cached("file:28:" + $0) } ?? Symbols.image("doc")
-            if let path = filePath, ImageCache.shared.cached("file:28:" + path) == nil {
-                let id = row.id
-                ImageCache.shared.fileThumbnail(path: path, size: 28) { [weak self] img in
-                    guard let self, self.rowID == id, let img else { return }
-                    self.iconImage = img
-                    self.iconIsTemplate = false
-                    self.needsDisplay = true
+            if let path = filePath {
+                showImage(key: "file:28:" + path, placeholder: "doc", id: row.id) { done in
+                    ImageCache.shared.fileThumbnail(path: path, size: 28, completion: done)
                 }
-            } else if filePath != nil {
-                iconIsTemplate = false
+            } else {
+                loadedKey = nil
+                iconImage = Symbols.image("doc")
             }
         case .link:
+            loadedKey = nil
             iconImage = Symbols.image("link")
         case .color:
+            loadedKey = nil
             iconImage = nil
             swatchColor = ColorParser.color(row.preview)
         case .text:
+            loadedKey = nil
             iconImage = Symbols.image("text.alignleft")
         }
         needsDisplay = true
+    }
+
+    /// Миниатюра из кэша или асинхронная загрузка. Уже показанная картинка остаётся на месте до замены.
+    private func showImage(key: String, placeholder: String, id: Int64,
+                           load: (@escaping (NSImage?) -> Void) -> Void) {
+        if loadedKey == key, iconImage != nil {
+            iconIsTemplate = false
+            return
+        }
+        if let img = ImageCache.shared.cached(key) {
+            iconImage = img
+            iconIsTemplate = false
+            loadedKey = key
+            return
+        }
+        loadedKey = nil
+        iconImage = Symbols.image(placeholder)
+        iconIsTemplate = true
+        load { [weak self] img in
+            guard let self, self.rowID == id, let img else { return }
+            self.iconImage = img
+            self.iconIsTemplate = false
+            self.loadedKey = key
+            self.needsDisplay = true
+        }
     }
 
     func setNumber(_ n: Int?) {

@@ -416,6 +416,10 @@ final class PanelController: NSObject {
     private func handleSpace(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
         guard event.keyCode == 49, flags.isEmpty else { return false }
+        if quickLookVisible {
+            QLPreviewPanel.shared()?.orderOut(nil)
+            return true
+        }
         guard browsing || searchField.stringValue.isEmpty, model.cursorRow != nil else { return false }
         toggleQuickLook()
         return true
@@ -631,9 +635,14 @@ final class PanelController: NSObject {
     }
 
     private func marksChanged() {
+        // Строки не менялись — обновляются только номера отметок и подсветка, без перенастройки ячеек.
         let visible = table.rows(in: scroll.contentView.bounds)
         let range = max(0, visible.location - 1)..<min(model.rows.count, visible.location + visible.length + 1)
-        for i in range { configureVisibleCell(at: i) }
+        for i in range {
+            let id = model.rows[i].id
+            (table.view(atColumn: 0, row: i, makeIfNecessary: false) as? ItemCellView)?.setNumber(model.markNumber(for: id))
+            (table.rowView(atRow: i, makeIfNecessary: false) as? ItemRowView)?.isMarked = model.marks.contains(id)
+        }
         syncSelection(scroll: true)
         schedulePreview(debounce: false)
         updatePasteButton()
@@ -711,11 +720,25 @@ final class PanelController: NSObject {
                 ql.dataSource = self.quickLook
                 ql.delegate = self.quickLook
                 ql.reloadData()
-                ql.makeKeyAndOrderFront(nil)
+                // Фокус остаётся у панели: у фонового приложения окно Quick Look клавиш не получает,
+                // а панель ловит пробел (закрыть) и ↑/↓ (листать) своим монитором.
+                ql.becomesKeyOnlyIfNeeded = true
+                ql.orderFront(nil)
                 self.quickLook.urls = urls
                 ql.reloadData()
+                self.keepPanelKey()
             }
         }
+    }
+
+    /// До этого момента фокус, ушедший от панели, считается взятым Quick Look при загрузке предпросмотра.
+    private var quickLookFocusGuard = Date.distantPast
+
+    /// Quick Look при показе и при смене элемента забирает фокус и, не став ключевым у фонового
+    /// приложения, оставляет его ничьим — пробел и стрелки уходят в никуда. Возвращаем фокус панели.
+    private func keepPanelKey() {
+        quickLookFocusGuard = Date().addingTimeInterval(1.5)
+        if panel.isVisible, !panel.isKeyWindow { panel.makeKey() }
     }
 
     private func reloadQuickLook() {
@@ -728,6 +751,7 @@ final class PanelController: NSObject {
                 self.quickLook.urls = urls
                 ql.reloadData()
                 ql.refreshCurrentPreviewItem()
+                self.keepPanelKey()
             }
         }
     }
@@ -1017,6 +1041,15 @@ extension PanelController: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         // Закрываемся при потере фокуса, но не из-за своего листа (переименование) и не из-за Quick Look.
         guard (notification.object as? NSWindow) === panel, panel.attachedSheet == nil else { return }
+        if quickLookVisible, Date() < quickLookFocusGuard {
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.panel.isVisible, !self.panel.isKeyWindow else { return }
+                    self.panel.makeKey()
+                }
+            }
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, !self.panel.isKeyWindow, !self.quickLookVisible else { return }

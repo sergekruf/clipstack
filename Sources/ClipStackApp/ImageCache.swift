@@ -45,11 +45,19 @@ final class ImageCache {
         }
     }
 
-    /// Миниатюра картинки из `thumbs/<hash>.heic`.
+    /// Миниатюра картинки из `thumbs/<hash>.heic`, уменьшенная под строку списка (64×56 pt на Retina):
+    /// ~60 КБ вместо ~1 МБ у файла 640 px, поэтому кэш не вытесняет миниатюры видимых строк.
     func thumbnail(url: URL, key: String, completion: @escaping (NSImage?) -> Void) {
+        let maxPixel = Int(64 * (NSScreen.main?.backingScaleFactor ?? 2))
         load("thumb:" + key, completion: completion) {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
         }
     }
 

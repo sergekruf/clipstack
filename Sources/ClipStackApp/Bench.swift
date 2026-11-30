@@ -207,8 +207,11 @@ enum Bench {
         }
         func qlVisible() -> Bool { QLPreviewPanel.sharedPreviewPanelExists() && (QLPreviewPanel.shared()?.isVisible ?? false) }
         var out: [String: Any] = [:]
+        NSApp.deactivate()
+        try? await Task.sleep(for: .milliseconds(300))
         panel.show()
         try? await Task.sleep(for: .milliseconds(500))
+        out["activeAfterShow"] = NSApp.isActive
         // Время «пробел → окно Quick Look видно»: первое открытие и повторные
         var times: [Double] = []
         for i in 0..<6 {
@@ -220,6 +223,7 @@ enum Bench {
             try? await Task.sleep(for: .milliseconds(400))
             if i < 5 { QLPreviewPanel.shared()?.orderOut(nil); try? await Task.sleep(for: .milliseconds(400)) }
         }
+        out["keyAfterOpen"] = "\(panel.panel.isKeyWindow) app=\(NSApp.isActive) key=\(NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "nil")"
         out["spaceToVisible"] = times.map { (($0 * 10).rounded()) / 10 }
         let current = (QLPreviewPanel.shared()?.currentPreviewItem?.previewItemURL)?.lastPathComponent ?? "нет"
         out["currentItemMatches"] = current == panel.quickLook.urls.first?.lastPathComponent
@@ -233,14 +237,11 @@ enum Bench {
         panel.quickLook.onMove?(0)
         try? await Task.sleep(for: .milliseconds(800))
         out["changedOnMove"] = (panel.quickLook.urls.first?.lastPathComponent ?? "") != before
-        // Второй пробел — уже в окне Quick Look
-        if let ql = QLPreviewPanel.shared(),
-           let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                    windowNumber: ql.windowNumber, context: nil, characters: " ",
-                                    charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) {
-            out["qlWasKey"] = ql.isKeyWindow
-            NSApp.postEvent(e, atStart: false)
-        }
+        // Пока открыт Quick Look, фокус остаётся у панели — второй пробел приходит туда же, куда и первый.
+        out["keyAfterMove"] = "\(panel.panel.isKeyWindow) key=\(NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "nil")"
+        out["qlIsKey"] = QLPreviewPanel.shared()?.isKeyWindow ?? false
+        out["panelKeyWhileQL"] = panel.panel.isKeyWindow
+        space()
         try? await Task.sleep(for: .milliseconds(500))
         out["closed"] = !qlVisible()
         out["panelKeyAfterClose"] = panel.panel.isKeyWindow
