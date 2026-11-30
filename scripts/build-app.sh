@@ -1,13 +1,18 @@
 #!/bin/bash
 # Сборка ClipStack.app: swift build → .app → codesign → /Applications
-#   CLIPSTACK_SIGN_IDENTITY  имя сертификата подписи ("-" или пусто = ad-hoc)
+#   CLIPSTACK_SIGN_IDENTITY  имя сертификата подписи (по умолчанию «ClipStack Dev», если есть, иначе ad-hoc "-")
 #   CONFIG                   release (по умолчанию) | debug
 #   INSTALL                  1 (по умолчанию) — установить в /Applications и перезапустить
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG="${CONFIG:-release}"
-IDENTITY="${CLIPSTACK_SIGN_IDENTITY:--}"
+DEFAULT_IDENTITY="-"
+# Постоянный сертификат проекта, если он есть в связке ключей (иначе ad-hoc).
+if security find-identity -v -p codesigning 2>/dev/null | grep -q '"ClipStack Dev"'; then
+  DEFAULT_IDENTITY="ClipStack Dev"
+fi
+IDENTITY="${CLIPSTACK_SIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 INSTALL="${INSTALL:-1}"
 APP="build/ClipStack.app"
 DEST="/Applications/ClipStack.app"
