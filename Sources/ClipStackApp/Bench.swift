@@ -1,6 +1,7 @@
 import AppKit
 import ClipCore
 import ClipSystem
+import Quartz
 
 /// Замеры бюджетов в живом приложении (раздел 3). Включается переменной `CLIPSTACK_BENCH`:
 /// - `ui` — хоткей → панель, символ → результаты (на базе из `CLIPSTACK_DATA_DIR`);
@@ -22,6 +23,7 @@ enum Bench {
             case "snapshot": result.merge(await snapshot(app), uniquingKeysWith: { $1 })
             case "soak": result.merge(await soak(app), uniquingKeysWith: { $1 })
             case "live": result.merge(await livePaste(app), uniquingKeysWith: { $1 })
+            case "quicklook": result.merge(await quickLookCheck(app), uniquingKeysWith: { $1 })
             default: break
             }
             result["events"] = EventLog.shared.all.filter { !$0.hasPrefix("accept") && !$0.hasPrefix("visible") }
@@ -189,6 +191,48 @@ enum Bench {
             pb.clearContents()
             pb.writeObjects(saved.map { pairs in let it = NSPasteboardItem(); for (t, d) in pairs { it.setData(d, forType: t) }; return it })
         }
+        return out
+    }
+
+    // MARK: - Пробел → Quick Look
+
+    static func quickLookCheck(_ app: AppDelegate) async -> [String: Any] {
+        guard let panel = app.panel, let model = app.model else { return [:] }
+        func space() {
+            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: panel.panel.windowNumber, context: nil, characters: " ",
+                                        charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) {
+                NSApp.postEvent(e, atStart: false)
+            }
+        }
+        func qlVisible() -> Bool { QLPreviewPanel.sharedPreviewPanelExists() && (QLPreviewPanel.shared()?.isVisible ?? false) }
+        var out: [String: Any] = [:]
+        panel.show()
+        try? await Task.sleep(for: .milliseconds(500))
+        model.moveCursor(1)
+        space()
+        try? await Task.sleep(for: .milliseconds(1500))
+        out["openedBySpace"] = qlVisible()
+        out["items"] = panel.quickLook.urls.map { $0.pathExtension }
+        out["panelStillVisible"] = panel.isVisible
+        out["searchFieldText"] = panel.searchField.stringValue
+        // ↓ при открытом предпросмотре — следующий элемент
+        let before = panel.quickLook.urls.first?.lastPathComponent ?? ""
+        model.moveCursor(1)
+        panel.quickLook.onMove?(0)
+        try? await Task.sleep(for: .milliseconds(800))
+        out["changedOnMove"] = (panel.quickLook.urls.first?.lastPathComponent ?? "") != before
+        QLPreviewPanel.shared()?.orderOut(nil)
+        try? await Task.sleep(for: .milliseconds(500))
+        out["closed"] = !qlVisible()
+        out["panelKeyAfterClose"] = panel.panel.isKeyWindow
+        // Набор в поиске: пробел должен попасть в запрос
+        panel.searchField.stringValue = "при"
+        panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        space()
+        try? await Task.sleep(for: .milliseconds(800))
+        out["spaceWhileTypingOpensQL"] = qlVisible()
+        panel.hide()
         return out
     }
 

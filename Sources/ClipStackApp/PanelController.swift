@@ -1,11 +1,30 @@
 import AppKit
 import ClipCore
 import ClipSystem
+import Quartz
 
 /// Неактивирующая панель: целевое приложение остаётся активным, но панель принимает ввод.
 final class HistoryPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    weak var quickLook: QuickLookController?
+
+    // Панель — контроллер системного Quick Look (ищется по цепочке ответчиков).
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = quickLook
+            panel.delegate = quickLook
+        }
+    }
+
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = nil
+            panel.delegate = nil
+        }
+    }
 }
 
 /// Таблица не забирает фокус у поля поиска.
@@ -72,10 +91,11 @@ final class PanelController: NSObject {
     private let appPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let scroll = NSScrollView()
     let table = PassiveTableView()
-    private let preview = PreviewView()
+    let quickLook = QuickLookController()
+    /// Пользователь выбирает строки (клик, стрелки), а не печатает: пробел открывает предпросмотр.
+    private var browsing = true
     private let footerLeft = NSTextField(labelWithString: "")
-    private let footerRight = NSTextField(labelWithString: "↩ вставить  ⇧↩ без формата  ⌘клик отметить  ⇧клик интервал")
-    private let separatorV = NSBox()
+    private let footerRight = NSTextField(labelWithString: "пробел — просмотр · ⌘клик — отметить")
     private let emptyLabel = NSTextField(labelWithString: "")
     private var keyMonitor: Any?
     private var pendingShowStart: UInt64?
@@ -84,7 +104,7 @@ final class PanelController: NSObject {
     init(store: Store, model: HistoryModel) {
         self.store = store
         self.model = model
-        panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
+        panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 520),
                              styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         super.init()
         configurePanel()
@@ -105,9 +125,9 @@ final class PanelController: NSObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isMovableByWindowBackground = true
-        panel.minSize = NSSize(width: 560, height: 360)
+        panel.minSize = NSSize(width: 400, height: 360)
         // Размер, который пользователь задал мышью, сохраняется между запусками; положение — всегда у значка.
-        panel.setFrameAutosaveName("ClipStackHistoryPanel")
+        panel.setFrameAutosaveName("ClipStackHistoryPanelNarrow")
         panel.delegate = self
         panel.animationBehavior = .none
         // Цепочку фокуса не пересчитываем: в панели фокус всегда в поле поиска (иначе — раскладка каждой строки).
@@ -210,10 +230,17 @@ final class PanelController: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
                                                object: scroll.contentView)
 
-        preview.onUnmark = { [weak self] id in self?.model.unmark(id) }
-        preview.onDetail = { [weak self] d in self?.updateFooter(d) }
+        panel.quickLook = quickLook
+        quickLook.onMove = { [weak self] delta in
+            self?.model.moveCursor(delta)
+            self?.reloadQuickLook()
+        }
+        quickLook.onClose = { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.panel.makeKey()
+            self.panel.makeFirstResponder(self.searchField)
+        }
 
-        separatorV.boxType = .separator
         emptyLabel.textColor = .tertiaryLabelColor
         emptyLabel.alignment = .center
         emptyLabel.font = .systemFont(ofSize: 14)
@@ -228,7 +255,7 @@ final class PanelController: NSObject {
         footerRight.lineBreakMode = .byTruncatingHead
 
         for v in [searchIcon, searchField, pasteButton, kindControl, chipsStack, listMenuButton, appPopup, scroll,
-                  separatorV, preview, footerLeft, footerRight, emptyLabel] as [NSView] {
+                  footerLeft, footerRight, emptyLabel] as [NSView] {
             root.addSubview(v)
         }
         rebuildMeta()
@@ -236,33 +263,32 @@ final class PanelController: NSObject {
     }
 
     func layoutViews(in bounds: NSRect) {
-        let pad: CGFloat = 14
+        let pad: CGFloat = 12
         let w = bounds.width, h = bounds.height
         let searchH: CGFloat = 36
         var y = h - pad - searchH
         searchIcon.frame = NSRect(x: pad + 2, y: y + 7, width: 22, height: 22)
-        let buttonW: CGFloat = 116
+        let buttonW: CGFloat = 104
         pasteButton.frame = NSRect(x: w - pad - buttonW, y: y + 4, width: buttonW, height: 28)
         searchField.frame = NSRect(x: pad + 32, y: y + 5, width: w - pad * 2 - 32 - buttonW - 8, height: 26)
-        y -= 32
-        let kindW = min(kindControl.fittingSize.width, w * 0.55)
-        kindControl.frame = NSRect(x: pad, y: y + 3, width: kindW, height: 22)
-        let appW: CGFloat = min(160, w * 0.22), listW: CGFloat = 86
+        // Строка видов
+        y -= 30
+        kindControl.frame = NSRect(x: pad, y: y + 3, width: min(kindControl.fittingSize.width, w - pad * 2), height: 22)
+        // Строка списков и приложений
+        y -= 28
+        let appW: CGFloat = min(170, w * 0.4), listW: CGFloat = 86
         appPopup.frame = NSRect(x: w - pad - appW, y: y + 1, width: appW, height: 24)
         listMenuButton.frame = NSRect(x: appPopup.frame.minX - 6 - listW, y: y + 1, width: listW, height: 24)
-        let chipsX = kindControl.frame.maxX + 10
-        chipsStack.frame = NSRect(x: chipsX, y: y + 2, width: max(0, listMenuButton.frame.minX - 8 - chipsX), height: 24)
+        chipsStack.frame = NSRect(x: pad, y: y + 2, width: max(0, listMenuButton.frame.minX - 8 - pad), height: 24)
         let footerH: CGFloat = 26
-        footerLeft.frame = NSRect(x: pad, y: 7, width: w * 0.42 - pad, height: 16)
-        footerRight.frame = NSRect(x: w * 0.42, y: 7, width: w * 0.58 - pad, height: 16)
-        let bodyTop = y - 6
+        footerLeft.frame = NSRect(x: pad, y: 7, width: w * 0.48 - pad, height: 16)
+        footerRight.frame = NSRect(x: w * 0.48, y: 7, width: w * 0.52 - pad, height: 16)
+        let bodyTop = y - 4
         let bodyBottom = footerH + 4
-        let listW2 = floor(w * 0.44)
-        scroll.frame = NSRect(x: 0, y: bodyBottom, width: listW2, height: bodyTop - bodyBottom)
-        separatorV.frame = NSRect(x: listW2, y: bodyBottom, width: 1, height: bodyTop - bodyBottom)
-        emptyLabel.frame = NSRect(x: 0, y: (bodyTop + bodyBottom) / 2 - 10, width: listW2, height: 20)
-        preview.frame = NSRect(x: listW2 + 1, y: bodyBottom, width: w - listW2 - 1, height: bodyTop - bodyBottom)
+        scroll.frame = NSRect(x: 0, y: bodyBottom, width: w, height: bodyTop - bodyBottom)
+        emptyLabel.frame = NSRect(x: 0, y: (bodyTop + bodyBottom) / 2 - 10, width: w, height: 20)
     }
+
 
     // MARK: - Показ и скрытие
 
@@ -277,6 +303,7 @@ final class PanelController: NSObject {
         var t = Metrics.now()
         func lap(_ name: String) { Metrics.shared.record("show." + name, Metrics.ms(since: t)); t = Metrics.now() }
         model.resetForShow()
+        browsing = true
         lap("reset")
         searchField.stringValue = ""
         kindControl.selectedSegment = 0
@@ -330,6 +357,7 @@ final class PanelController: NSObject {
     func hide() {
         guard panel.isVisible else { return }
         removeKeyMonitor()
+        if quickLookVisible { QLPreviewPanel.shared()?.orderOut(nil) }
         panel.orderOut(nil)
         onVisibilityChanged?(false)
         // Возврат к ленте — сразу после скрытия, чтобы следующее открытие не перезагружало таблицу.
@@ -352,6 +380,7 @@ final class PanelController: NSObject {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled: Bool = MainActor.assumeIsolated {
                 guard let self, self.panel.isKeyWindow, event.window === self.panel else { return false }
+                if self.handleSpace(event) { return true }
                 return self.handleKeyEquivalent(event)
             }
             return handled ? nil : event
@@ -361,6 +390,15 @@ final class PanelController: NSObject {
     private func removeKeyMonitor() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+    }
+
+    /// Пробел открывает предпросмотр, если пользователь выбирает строки, а не печатает запрос.
+    private func handleSpace(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        guard event.keyCode == 49, flags.isEmpty else { return false }
+        guard browsing || searchField.stringValue.isEmpty, model.cursorRow != nil else { return false }
+        toggleQuickLook()
+        return true
     }
 
     /// ⌘-сочетания панели (раздел 8). Возвращает true, если событие обработано.
@@ -402,8 +440,8 @@ final class PanelController: NSObject {
     func handleCommand(_ selector: Selector) -> Bool {
         let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
         switch selector {
-        case #selector(NSResponder.moveUp(_:)): model.moveCursor(-1)
-        case #selector(NSResponder.moveDown(_:)): model.moveCursor(1)
+        case #selector(NSResponder.moveUp(_:)): browsing = true; model.moveCursor(-1)
+        case #selector(NSResponder.moveDown(_:)): browsing = true; model.moveCursor(1)
         case #selector(NSResponder.moveUpAndModifySelection(_:)): model.extendMark(-1)
         case #selector(NSResponder.moveDownAndModifySelection(_:)): model.extendMark(1)
         case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)): model.moveCursor(-10)
@@ -463,6 +501,7 @@ final class PanelController: NSObject {
         let row = table.clickedRow
         guard model.rows.indices.contains(row) else { return }
         let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+        browsing = true
         if flags.contains(.shift) {
             model.markRange(to: row)
         } else if flags.contains(.command) {
@@ -599,15 +638,70 @@ final class PanelController: NSObject {
         }
     }
 
+    private var footerToken = 0
+
+    /// Строка состояния: сведения о выбранном элементе или число отмеченных.
     private func refreshPreview() {
-        let start = Metrics.now()
-        defer { Metrics.shared.record("preview.refresh", Metrics.ms(since: start)) }
+        footerToken += 1
+        let t = footerToken
         if model.marks.count > 1 {
-            preview.showMarks(model.markedRows()) { [weak self] r in r.appID.flatMap { self?.model.apps[$0]?.name } }
-        } else if let row = model.cursorRow {
-            preview.showItem(row, store: store)
-        } else {
-            preview.showEmpty(model.queryText.isEmpty ? "История пуста — скопируйте что-нибудь" : "Ничего не найдено")
+            updateFooter(nil)
+            return
+        }
+        guard let row = model.cursorRow else {
+            footerLeft.stringValue = ""
+            return
+        }
+        let store = self.store
+        let id = row.id
+        Task.detached(priority: .userInitiated) {
+            let detail = try? store.detail(id: id)
+            await MainActor.run {
+                guard t == self.footerToken else { return }
+                self.updateFooter(detail)
+            }
+        }
+        if quickLookVisible { reloadQuickLook() }
+    }
+
+    // MARK: - Quick Look
+
+    private var quickLookVisible: Bool {
+        QLPreviewPanel.sharedPreviewPanelExists() && (QLPreviewPanel.shared()?.isVisible ?? false)
+    }
+
+    /// Пробел: открыть или закрыть системный предпросмотр выбранного элемента.
+    func toggleQuickLook() {
+        if quickLookVisible {
+            QLPreviewPanel.shared()?.orderOut(nil)
+            return
+        }
+        guard let row = model.cursorRow else { return }
+        let store = self.store
+        Task.detached(priority: .userInitiated) {
+            let urls = QuickLookFiles.urls(for: row, store: store)
+            await MainActor.run {
+                guard !urls.isEmpty, self.panel.isVisible, let ql = QLPreviewPanel.shared() else { return }
+                self.quickLook.urls = urls
+                ql.dataSource = self.quickLook
+                ql.delegate = self.quickLook
+                ql.reloadData()
+                ql.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    private func reloadQuickLook() {
+        guard quickLookVisible, let row = model.cursorRow else { return }
+        let store = self.store
+        Task.detached(priority: .userInitiated) {
+            let urls = QuickLookFiles.urls(for: row, store: store)
+            await MainActor.run {
+                guard let ql = QLPreviewPanel.shared(), !urls.isEmpty else { return }
+                self.quickLook.urls = urls
+                ql.reloadData()
+                ql.refreshCurrentPreviewItem()
+            }
         }
     }
 
@@ -881,6 +975,7 @@ extension PanelController: NSTableViewDataSource, NSTableViewDelegate {
 
 extension PanelController: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
+        browsing = false
         model.setQuery(searchField.stringValue, startedAt: Metrics.now())
     }
 
@@ -893,9 +988,14 @@ extension PanelController: NSTextFieldDelegate {
 
 extension PanelController: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
-        // Закрываемся при потере фокуса, но не из-за собственного листа (переименование и т. п.).
-        guard panel.attachedSheet == nil else { return }
-        hide()
+        // Закрываемся при потере фокуса, но не из-за своего листа (переименование) и не из-за Quick Look.
+        guard (notification.object as? NSWindow) === panel, panel.attachedSheet == nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.panel.isKeyWindow, !self.quickLookVisible else { return }
+                self.hide()
+            }
+        }
     }
 
     func windowDidResize(_ notification: Notification) {
