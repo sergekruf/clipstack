@@ -233,7 +233,14 @@ enum Bench {
         panel.quickLook.onMove?(0)
         try? await Task.sleep(for: .milliseconds(800))
         out["changedOnMove"] = (panel.quickLook.urls.first?.lastPathComponent ?? "") != before
-        QLPreviewPanel.shared()?.orderOut(nil)
+        // Второй пробел — уже в окне Quick Look
+        if let ql = QLPreviewPanel.shared(),
+           let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                    windowNumber: ql.windowNumber, context: nil, characters: " ",
+                                    charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) {
+            out["qlWasKey"] = ql.isKeyWindow
+            NSApp.postEvent(e, atStart: false)
+        }
         try? await Task.sleep(for: .milliseconds(500))
         out["closed"] = !qlVisible()
         out["panelKeyAfterClose"] = panel.panel.isKeyWindow

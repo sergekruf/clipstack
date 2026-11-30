@@ -380,7 +380,12 @@ final class PanelController: NSObject {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled: Bool = MainActor.assumeIsolated {
-                guard let self, self.panel.isKeyWindow, event.window === self.panel else { return false }
+                guard let self else { return false }
+                // Окно Quick Look в фокусе: пробел закрывает, ↑/↓ листают историю.
+                if self.quickLookVisible, let ql = QLPreviewPanel.shared(), event.window === ql {
+                    return self.handleQuickLookKey(event)
+                }
+                guard self.panel.isKeyWindow, event.window === self.panel else { return false }
                 if self.handleSpace(event) { return true }
                 return self.handleKeyEquivalent(event)
             }
@@ -391,6 +396,20 @@ final class PanelController: NSObject {
     private func removeKeyMonitor() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+    }
+
+    private func handleQuickLookKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        guard flags.isEmpty else { return false }
+        switch event.keyCode {
+        case 49: // пробел
+            QLPreviewPanel.shared()?.orderOut(nil)
+            quickLook.onClose?()
+            return true
+        case 126: quickLook.onMove?(-1); return true // ↑
+        case 125: quickLook.onMove?(1); return true  // ↓
+        default: return false
+        }
     }
 
     /// Пробел открывает предпросмотр, если пользователь выбирает строки, а не печатает запрос.
