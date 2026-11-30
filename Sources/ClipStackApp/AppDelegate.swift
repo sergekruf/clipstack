@@ -104,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let processor = CaptureProcessor(store: store, settings: settings, richText: RichText.extractor,
                                          timing: { name, ms in Metrics.shared.record(name, ms) })
         self.processor = processor
+        processor.reclassifyBrowserImages()
         store.observe { change in model.storeChanged(change) }
 
         let sound = self.sound

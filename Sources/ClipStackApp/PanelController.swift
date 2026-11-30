@@ -345,6 +345,7 @@ final class PanelController: NSObject {
 
     /// Прогрев: первая раскладка и отрисовка панели при запуске, чтобы первое открытие было тёплым.
     func prewarm() {
+        _ = QLPreviewPanel.shared() // загрузка Quick Look заранее
         model.resetForShow()
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -678,15 +679,22 @@ final class PanelController: NSObject {
         }
         guard let row = model.cursorRow else { return }
         let store = self.store
+        let start = Metrics.now()
         Task.detached(priority: .userInitiated) {
             let urls = QuickLookFiles.urls(for: row, store: store)
+            Metrics.shared.record("ql.prepare", Metrics.ms(since: start))
             await MainActor.run {
+                defer { Metrics.shared.record("ql.ordered", Metrics.ms(since: start)) }
                 guard !urls.isEmpty, self.panel.isVisible, let ql = QLPreviewPanel.shared() else { return }
-                self.quickLook.urls = urls
+                // Quick Look при открытии синхронно ждёт загрузки предпросмотра (до ~0,5 с). Поэтому окно
+                // открывается пустым, а элемент подставляется следом — загрузка идёт уже без блокировки.
+                self.quickLook.urls = []
                 ql.dataSource = self.quickLook
                 ql.delegate = self.quickLook
                 ql.reloadData()
                 ql.makeKeyAndOrderFront(nil)
+                self.quickLook.urls = urls
+                ql.reloadData()
             }
         }
     }

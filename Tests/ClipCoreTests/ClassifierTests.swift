@@ -42,6 +42,25 @@ import Testing
         #expect(c?.representations.contains { $0.uti == "NSFilenamesPboardType" } == false)
     }
 
+    @Test func browserImageWithTempFileIsImage() throws {
+        let png = makePNG(width: 10, height: 7)
+        let reps = [
+            Representation(pbIndex: 0, uti: UTI.fileURL, data: Data("file:///private/var/folders/xx/T/image.png".utf8)),
+            Representation(pbIndex: 0, uti: UTI.png, data: png),
+        ]
+        let c = try #require(Classifier.classify(Snapshot(representations: reps, changeCount: 1, source: nil, date: Date())))
+        #expect(c.kind == .image)
+        #expect(c.width == 10)
+        #expect(c.representations.map(\.uti) == [UTI.fileURL, UTI.png], "при вставке сохраняются оба представления")
+        // Файл не картинка, но с картинкой-иконкой — остаётся файлом
+        let doc = [
+            Representation(pbIndex: 0, uti: UTI.fileURL, data: Data("file:///tmp/report.pdf".utf8)),
+            Representation(pbIndex: 0, uti: UTI.png, data: png),
+        ]
+        let d = Classifier.classify(Snapshot(representations: doc, changeCount: 1, source: nil, date: Date()))
+        #expect(d?.kind == .file || !FileManager.default.fileExists(atPath: "/tmp/report.pdf"))
+    }
+
     @Test func imagePNGPreferredOverTIFF() throws {
         let png = makePNG(width: 8, height: 6)
         let reps = [

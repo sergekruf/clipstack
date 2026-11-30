@@ -77,9 +77,17 @@ public enum Classifier {
         let byteSize = reps.reduce(0) { $0 + $1.data.count }
         let hasRich = !types.isDisjoint(with: UTI.richTextTypes)
 
-        // 1. Файлы
         let fileReps = reps.filter { $0.uti == UTI.fileURL }
-        if !fileReps.isEmpty {
+        let imageRep = reps.first(where: { $0.uti == UTI.png }) ?? reps.first(where: { UTI.imageTypes.contains($0.uti) })
+
+        // Браузеры кладут картинку вместе со ссылкой на временный файл: это картинка, а не файл.
+        let browserImage: Bool = {
+            guard imageRep != nil, fileReps.count == 1, let path = filePath(from: fileReps[0].data) else { return false }
+            return isImagePath(path) || !FileManager.default.fileExists(atPath: path)
+        }()
+
+        // 1. Файлы
+        if !fileReps.isEmpty, !browserImage {
             let paths = fileReps.compactMap { filePath(from: $0.data) }
             if !paths.isEmpty {
                 let names = paths.map { ($0 as NSString).lastPathComponent }
@@ -92,8 +100,7 @@ public enum Classifier {
         }
 
         // 2. Картинки
-        if let imageRep = reps.first(where: { $0.uti == UTI.png })
-            ?? reps.first(where: { UTI.imageTypes.contains($0.uti) }) {
+        if let imageRep {
             let size = ImageTools.pixelSize(imageRep.data)
             let label = size.map { "Картинка \($0.width)×\($0.height)" } ?? "Картинка"
             return ClassifiedCapture(
@@ -189,6 +196,12 @@ public enum Classifier {
             return true
         }
         return false
+    }
+
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "tif", "tiff", "webp", "bmp", "avif"]
+
+    public static func isImagePath(_ path: String) -> Bool {
+        imageExtensions.contains((path as NSString).pathExtension.lowercased())
     }
 
     public static func filePath(from data: Data) -> String? {

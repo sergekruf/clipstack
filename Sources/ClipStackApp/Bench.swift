@@ -209,9 +209,20 @@ enum Bench {
         var out: [String: Any] = [:]
         panel.show()
         try? await Task.sleep(for: .milliseconds(500))
-        model.moveCursor(1)
-        space()
-        try? await Task.sleep(for: .milliseconds(1500))
+        // Время «пробел → окно Quick Look видно»: первое открытие и повторные
+        var times: [Double] = []
+        for i in 0..<6 {
+            model.moveCursor(i == 0 ? 1 : 1)
+            let t = Metrics.now()
+            space()
+            _ = await waitFor(3) { qlVisible() }
+            times.append(Metrics.ms(since: t))
+            try? await Task.sleep(for: .milliseconds(400))
+            if i < 5 { QLPreviewPanel.shared()?.orderOut(nil); try? await Task.sleep(for: .milliseconds(400)) }
+        }
+        out["spaceToVisible"] = times.map { (($0 * 10).rounded()) / 10 }
+        let current = (QLPreviewPanel.shared()?.currentPreviewItem?.previewItemURL)?.lastPathComponent ?? "нет"
+        out["currentItemMatches"] = current == panel.quickLook.urls.first?.lastPathComponent
         out["openedBySpace"] = qlVisible()
         out["items"] = panel.quickLook.urls.map { $0.pathExtension }
         out["panelStillVisible"] = panel.isVisible

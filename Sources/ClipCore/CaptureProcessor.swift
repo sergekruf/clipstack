@@ -70,6 +70,23 @@ public final class CaptureProcessor: Sendable {
         }
     }
 
+    /// Переклассифицирует сохранённые ранее «файлы», в которых на самом деле картинка из браузера.
+    public func reclassifyBrowserImages() {
+        queue.async { [self] in
+            guard let ids = try? store.fileItemsWithImageData() else { return }
+            for id in ids {
+                guard let reps = try? store.representations(id: id),
+                      let c = Classifier.classify(Snapshot(representations: reps, changeCount: 0, source: nil, date: Date()),
+                                                  options: settings.current.captureOptions, richText: richText),
+                      c.kind == .image else { continue }
+                if let data = c.imageData, !store.blobs.hasThumb(c.hash.hexString), let thumb = ImageTools.thumbnail(from: data) {
+                    try? store.blobs.writeThumb(thumb, hash: c.hash.hexString)
+                }
+                try? store.applyClassification(id, c)
+            }
+        }
+    }
+
     /// Ждёт, пока обработаются все отправленные снимки (для тестов и выхода).
     public func drain() {
         queue.sync {}

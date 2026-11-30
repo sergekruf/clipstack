@@ -729,6 +729,34 @@ public final class Store: Sendable {
         return CleanupReport(deletedItems: 0, deletedBlobs: deletedBlobs, deletedThumbs: deletedThumbs)
     }
 
+    // MARK: - Переклассификация
+
+    /// Элементы-файлы, у которых есть данные картинки (сохранены до исправления классификатора).
+    public func fileItemsWithImageData() throws -> [Int64] {
+        try pool.read { db in
+            try Int64.fetchAll(db, sql: """
+                SELECT item.id FROM item WHERE item.kind = 3 AND EXISTS (
+                  SELECT 1 FROM representation r WHERE r.item_id = item.id
+                  AND r.uti IN ('public.png', 'public.tiff', 'public.jpeg', 'public.heic', 'public.gif'))
+                """)
+        }
+    }
+
+    /// Обновляет вид, хеш и поля элемента по новой классификации. Если такой хеш уже есть — элемент-дубликат удаляется.
+    public func applyClassification(_ id: Int64, _ c: ClassifiedCapture) throws {
+        let duplicate: Bool = try pool.write { db in
+            if try Int64.fetchOne(db, sql: "SELECT id FROM item WHERE hash = ? AND id != ?", arguments: [c.hash, id]) != nil {
+                try db.execute(sql: "DELETE FROM item WHERE id = ?", arguments: [id])
+                return true
+            }
+            try db.execute(sql: """
+                UPDATE item SET kind = ?, hash = ?, text = ?, preview = ?, width = ?, height = ? WHERE id = ?
+                """, arguments: [c.kind.rawValue, c.hash, c.text, c.preview, c.width, c.height, id])
+            return false
+        }
+        notify(duplicate ? .deleted([id]) : .updated([id]))
+    }
+
     // MARK: - Диагностика
 
     /// Освобождает кэши SQLite (вызывается в простое).
