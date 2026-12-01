@@ -11,6 +11,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/sergekruf/clipstack/releases/latest"><b>⬇️ Скачать для macOS</b></a>
+</p>
+
+<p align="center">
   <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-black?logo=apple">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-arm64-555">
   <img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white">
@@ -97,9 +101,26 @@
 
 ## Установка
 
-Готовой сборки пока нет, приложение собирается из исходников за пару минут.
+Нужно: **macOS 26 или новее** и Mac на **Apple Silicon** (M1 и новее).
 
-Нужно: **macOS 26 или новее**, Mac на **Apple Silicon**, **Xcode 26+** (Swift 6).
+### Готовое приложение
+
+1. Скачайте `ClipStack-….zip` со страницы [последнего релиза](https://github.com/sergekruf/clipstack/releases/latest).
+2. Распакуйте архив и перетащите `ClipStack.app` в папку «Программы».
+3. Снимите карантин. Приложение не нотаризовано Apple (для этого нужен платный аккаунт разработчика), поэтому
+   при первом запуске macOS напишет, что не может проверить разработчика. Выполните в Терминале:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/ClipStack.app
+   ```
+
+   или попробуйте открыть приложение, затем зайдите в «Системные настройки» → «Конфиденциальность и безопасность»
+   и нажмите «Всё равно открыть».
+4. Запустите ClipStack. Значок появится в строке меню, история открывается по **⇧⌘V**.
+
+### Из исходников
+
+Понадобится ещё **Xcode 26+** (Swift 6).
 
 ```bash
 git clone https://github.com/sergekruf/clipstack.git
@@ -107,7 +128,9 @@ cd clipstack
 scripts/build-app.sh
 ```
 
-Скрипт соберёт release-версию, положит `ClipStack.app` в `/Applications` и запустит её. Значок появится в строке меню.
+Скрипт соберёт release-версию, положит `ClipStack.app` в `/Applications` и запустит её.
+
+### Разрешение «Универсальный доступ»
 
 При первом запуске ClipStack попросит разрешение **«Универсальный доступ»**: без него приложение не сможет само нажать ⌘V
 в нужном окне. Без разрешения история работает, а выбранное просто кладётся в буфер.

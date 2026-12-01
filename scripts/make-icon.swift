@@ -22,12 +22,13 @@ func render(_ px: Int) -> Data? {
     let path = NSBezierPath(roundedRect: rect, xRadius: rect.width * 0.22, yRadius: rect.width * 0.22)
     NSGradient(starting: NSColor(calibratedRed: 0.27, green: 0.45, blue: 0.98, alpha: 1),
                ending: NSColor(calibratedRed: 0.52, green: 0.30, blue: 0.95, alpha: 1))?.draw(in: path, angle: -90)
-    // Стопка карточек
+    // Стопка карточек — центр всей стопки совпадает с центром плашки по обеим осям.
+    let w = rect.width * 0.56, h = rect.height * 0.16
+    let stepY = h * 0.95, stepX = s * 0.025
+    let startY = rect.midY - (h + 2 * stepY) / 2
     for i in 0..<3 {
         let k = CGFloat(i)
-        let w = rect.width * 0.56, h = rect.height * 0.16
-        let r = NSRect(x: rect.midX - w / 2 + k * s * 0.025, y: rect.minY + rect.height * 0.22 + k * h * 0.95,
-                       width: w, height: h)
+        let r = NSRect(x: rect.midX - w / 2 + (k - 1) * stepX, y: startY + k * stepY, width: w, height: h)
         NSColor(white: 1, alpha: 0.55 + 0.15 * k).setFill()
         NSBezierPath(roundedRect: r, xRadius: h * 0.25, yRadius: h * 0.25).fill()
     }
