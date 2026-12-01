@@ -25,6 +25,7 @@ enum Bench {
             case "live": result.merge(await livePaste(app), uniquingKeysWith: { $1 })
             case "quicklook": result.merge(await quickLookCheck(app), uniquingKeysWith: { $1 })
             case "drag": result.merge(dragCheck(app), uniquingKeysWith: { $1 })
+            case "demo": result.merge(await Demo.run(app), uniquingKeysWith: { $1 })
             default: break
             }
             result["events"] = EventLog.shared.all.filter { !$0.hasPrefix("accept") && !$0.hasPrefix("visible") }
