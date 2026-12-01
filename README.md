@@ -15,6 +15,7 @@
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-arm64-555">
   <img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white">
   <img alt="Без сети" src="https://img.shields.io/badge/сеть-не%20используется-2ea44f">
+  <a href="LICENSE"><img alt="Лицензия MIT" src="https://img.shields.io/badge/лицензия-MIT-blue"></a>
 </p>
 
 <p align="center">
@@ -160,7 +161,12 @@ INSTALL=0 scripts/build-app.sh     # только собрать, без уст�
 
 Подробное техзадание, бюджеты задержек и журнал решений — в [SPEC.md](SPEC.md).
 
+## Лицензия
+
+[MIT](LICENSE): код можно свободно использовать, изменять и распространять, в том числе в коммерческих проектах,
+если сохранить уведомление об авторских правах.
+
 ---
 
 <p align="center"><sub><b>ClipStack</b> is a fast, private clipboard history manager for macOS 26+ (Apple Silicon), written in Swift 6 and AppKit.
-Everything stays on your Mac: no network, no analytics, no subscription. The UI is in Russian.</sub></p>
+Everything stays on your Mac: no network, no analytics, no subscription. The UI is in Russian. MIT licensed.</sub></p>
