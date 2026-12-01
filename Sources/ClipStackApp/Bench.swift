@@ -25,6 +25,7 @@ enum Bench {
             case "live": result.merge(await livePaste(app), uniquingKeysWith: { $1 })
             case "quicklook": result.merge(await quickLookCheck(app), uniquingKeysWith: { $1 })
             case "drag": result.merge(dragCheck(app), uniquingKeysWith: { $1 })
+            case "tabs": result.merge(await tabsCheck(app), uniquingKeysWith: { $1 })
             case "demo": result.merge(await Demo.run(app), uniquingKeysWith: { $1 })
             default: break
             }
@@ -197,6 +198,36 @@ enum Bench {
     }
 
     // MARK: - Пробел → Quick Look
+
+    /// ←/→ листают вкладки при пустом поиске и двигают курсор в тексте, пока пользователь правит запрос.
+    static func tabsCheck(_ app: AppDelegate) async -> [String: Any] {
+        guard let panel = app.panel, let model = app.model else { return [:] }
+        func arrow(_ right: Bool) async {
+            let ch = String(UnicodeScalar(UInt16(right ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey)).map(Character.init) ?? " ")
+            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.panel.windowNumber,
+                                        context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false,
+                                        keyCode: right ? 124 : 123) {
+                NSApp.postEvent(e, atStart: false)
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        var out: [String: Any] = [:]
+        panel.show()
+        try? await Task.sleep(for: .milliseconds(500))
+        await arrow(true); await arrow(true)
+        out["afterRightRight"] = model.kindFilter.rawValue
+        await arrow(false)
+        out["afterLeft"] = model.kindFilter.rawValue
+        await arrow(false); await arrow(false); await arrow(false)
+        out["clampedAtFirst"] = model.kindFilter.rawValue
+        panel.searchField.stringValue = "при"
+        panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        await arrow(true)
+        out["whileTypingStays"] = model.kindFilter.rawValue
+        panel.hide()
+        return out
+    }
 
     static func quickLookCheck(_ app: AppDelegate) async -> [String: Any] {
         guard let panel = app.panel, let model = app.model else { return [:] }

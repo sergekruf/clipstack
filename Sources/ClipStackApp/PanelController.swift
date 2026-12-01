@@ -466,6 +466,10 @@ final class PanelController: NSObject {
         switch selector {
         case #selector(NSResponder.moveUp(_:)): browsing = true; model.moveCursor(-1)
         case #selector(NSResponder.moveDown(_:)): browsing = true; model.moveCursor(1)
+        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)):
+            // ←/→ листают вкладки, если поле поиска пустое или пользователь выбирает строки, а не правит запрос.
+            guard browsing || searchField.stringValue.isEmpty else { return false }
+            switchKind(selector == #selector(NSResponder.moveLeft(_:)) ? -1 : 1)
         case #selector(NSResponder.moveUpAndModifySelection(_:)): model.extendMark(-1)
         case #selector(NSResponder.moveDownAndModifySelection(_:)): model.extendMark(1)
         case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)): model.moveCursor(-10)
@@ -568,6 +572,14 @@ final class PanelController: NSObject {
         for id in ids { model.unmark(id) }
         let store = self.store
         Task.detached { try? store.delete(ids) }
+    }
+
+    /// Соседняя вкладка «Все · Текст · Ссылки · Картинки · Файлы · 📌», без перехода по кругу.
+    func switchKind(_ delta: Int) {
+        let next = max(0, min(kindControl.segmentCount - 1, kindControl.selectedSegment + delta))
+        guard next != kindControl.selectedSegment else { return }
+        kindControl.selectedSegment = next
+        kindChanged()
     }
 
     @objc private func kindChanged() {
