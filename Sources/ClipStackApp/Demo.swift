@@ -45,6 +45,12 @@ enum Demo {
 
     private static func capture(_ dir: String, _ step: Int, region: NSRect? = nil, window: Int? = nil) async {
         var info: [String: Any] = ["step": step]
+        var region = region
+        // CLIPSTACK_DEMO_ASPECT=1.6 — кадр с полями до нужного соотношения сторон (обложка 16:10).
+        if let r = region, let aspect = Double(ProcessInfo.processInfo.environment["CLIPSTACK_DEMO_ASPECT"] ?? ""), aspect > 0 {
+            let w = max(r.width, r.height * aspect)
+            region = NSRect(x: r.midX - w / 2, y: r.minY, width: w, height: w / aspect).offsetBy(dx: 0, dy: (r.height - w / aspect) / 2)
+        }
         if let region, let screen = NSScreen.screens.first {
             // screencapture -R: точки, начало в левом верхнем углу главного экрана.
             info["rect"] = [Int(region.minX), Int(screen.frame.maxY - region.maxY), Int(region.width), Int(region.height)]

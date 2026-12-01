@@ -8,7 +8,7 @@ WORK="${WORK:-build/demo}"
 OUT="${OUT:-docs/screenshots}"
 rm -rf "$WORK"; mkdir -p "$WORK/data" "$OUT"
 echo '{"onboardingDone":true,"captureSoundEnabled":false}' > "$WORK/data/settings.json"
-open -n --env CLIPSTACK_BENCH=demo --env CLIPSTACK_DATA_DIR="$PWD/$WORK/data" --env CLIPSTACK_DEMO_DIR="$PWD/$WORK" \
+open -n --env CLIPSTACK_BENCH=demo --env CLIPSTACK_DATA_DIR="$PWD/$WORK/data" --env CLIPSTACK_DEMO_DIR="$PWD/$WORK" --env CLIPSTACK_DEMO_ASPECT="${ASPECT:-}" \
   --env CLIPSTACK_BENCH_OUT="$PWD/$WORK/summary.json" "$APP"
 names=(_ panel search)
 for step in 1 2; do
