@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Иконка ClipStack">
+  <img src="docs/app-icon.png" width="128" height="128" alt="Иконка ClipStack">
 </p>
 
 <h1 align="center">ClipStack</h1>
