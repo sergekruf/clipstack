@@ -32,6 +32,11 @@ public final class PasteExecutor {
         }
     }
 
+    /// «Общий экран»: буфер передаётся на другой Mac не мгновенно, ⌘V раньше времени вставит старое содержимое.
+    public nonisolated static func needsRemoteSync(bundleID: String?) -> Bool {
+        bundleID == "com.apple.ScreenSharing"
+    }
+
     private let store: Store
     private let writer: PasteboardWriter
     private let injector: any KeystrokeInjecting
@@ -39,13 +44,18 @@ public final class PasteExecutor {
     private let frontmostPID: @Sendable () -> pid_t
     private let markOwnWrite: @Sendable (Int) -> Void
     private let isTrusted: @Sendable () -> Bool
+    private let isRemoteTarget: @Sendable () -> Bool
+    private let remoteSyncMs: Int
+    private let refocusTarget: @MainActor () async -> Void
     private let sound: SoundPlayer?
     private let log = Logger(subsystem: "local.clipstack", category: "paste")
     public private(set) var isRunning = false
 
     public init(store: Store, writer: PasteboardWriter, injector: any KeystrokeInjecting, settings: SettingsStore,
                 frontmostPID: @escaping @Sendable () -> pid_t, markOwnWrite: @escaping @Sendable (Int) -> Void,
-                isTrusted: @escaping @Sendable () -> Bool = { Permissions.isAccessibilityTrusted }, sound: SoundPlayer? = nil) {
+                isTrusted: @escaping @Sendable () -> Bool = { Permissions.isAccessibilityTrusted },
+                isRemoteTarget: @escaping @Sendable () -> Bool = { false }, remoteSyncMs: Int = 700,
+                refocusTarget: @escaping @MainActor () async -> Void = {}, sound: SoundPlayer? = nil) {
         self.store = store
         self.writer = writer
         self.injector = injector
@@ -53,6 +63,9 @@ public final class PasteExecutor {
         self.frontmostPID = frontmostPID
         self.markOwnWrite = markOwnWrite
         self.isTrusted = isTrusted
+        self.isRemoteTarget = isRemoteTarget
+        self.remoteSyncMs = remoteSyncMs
+        self.refocusTarget = refocusTarget
         self.sound = sound
     }
 
@@ -64,7 +77,9 @@ public final class PasteExecutor {
         isRunning = true
         defer { isRunning = false }
         let target = frontmostPID()
+        let remote = isRemoteTarget()
         let s = settings.current
+        let delayMs = remote ? max(s.pasteDelayMs, remoteSyncMs) : s.pasteDelayMs
         let signpost = Metrics.signposter.beginInterval("paste")
         defer { Metrics.signposter.endInterval("paste", signpost) }
 
@@ -74,7 +89,7 @@ public final class PasteExecutor {
         case .single(let id):
             guard let reps = await load(id) else { return .failed }
             commit(writer.write(reps, plainTextOnly: request.plainText))
-            return await finish(ids: [id], canPaste: canPaste, request: request, hide: hide, target: target, delayMs: s.pasteDelayMs)
+            return await finish(ids: [id], canPaste: canPaste, request: request, hide: hide, target: target, delayMs: delayMs)
 
         case .joinedText(let ids):
             var texts: [String] = []
@@ -83,7 +98,7 @@ public final class PasteExecutor {
                 if let t = PasteboardWriter.plainText(from: reps) { texts.append(t) }
             }
             commit(writer.writeText(PastePlanner.join(texts, separator: s.joinSeparator)))
-            return await finish(ids: ids, canPaste: canPaste, request: request, hide: hide, target: target, delayMs: s.pasteDelayMs)
+            return await finish(ids: ids, canPaste: canPaste, request: request, hide: hide, target: target, delayMs: delayMs)
 
         case .files(let ids):
             var urls: [URL] = []
@@ -97,7 +112,7 @@ public final class PasteExecutor {
             } else {
                 commit(writer.writeFiles(urls))
             }
-            return await finish(ids: ids, canPaste: canPaste, request: request, hide: hide, target: target, delayMs: s.pasteDelayMs)
+            return await finish(ids: ids, canPaste: canPaste, request: request, hide: hide, target: target, delayMs: delayMs)
 
         case .sequential(let ids):
             guard canPaste else {
@@ -121,11 +136,21 @@ public final class PasteExecutor {
                     return .aborted(pastedBefore: pasted.count)
                 }
                 commit(writer.write(reps, plainTextOnly: request.plainText))
+                if remote {
+                    // Панель уже скрыта: чтобы «Общий экран» заметил новую запись, его окно должно снова получить фокус.
+                    await refocusTarget()
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard frontmostPID() == target else {
+                        markPasted(pasted)
+                        return .aborted(pastedBefore: pasted.count)
+                    }
+                }
                 _ = injector.pressCommandV()
                 if i == 0 { Metrics.shared.record("paste", Metrics.ms(since: request.startedAt)) }
                 pasted.append(id)
                 if i < ids.count - 1 {
-                    try? await Task.sleep(for: .milliseconds(s.sequentialPauseMs))
+                    // Другой Mac может запросить данные только при вставке — не заменяем буфер, пока он их забирает.
+                    try? await Task.sleep(for: .milliseconds(remote ? max(s.sequentialPauseMs, remoteSyncMs) : s.sequentialPauseMs))
                 }
             }
             sound?.playPaste()

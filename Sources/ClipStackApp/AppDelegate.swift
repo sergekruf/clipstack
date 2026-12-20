@@ -142,9 +142,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hint.start()
         hintMonitor = hint
 
+        let bouncer = FocusBouncer()
         executor = PasteExecutor(store: store, writer: PasteboardWriter(.general), injector: KeystrokeInjector(),
                                  settings: settings, frontmostPID: { frontmost.pid },
-                                 markOwnWrite: { cc in monitor.markOwnWrite(changeCount: cc) }, sound: sound)
+                                 markOwnWrite: { cc in monitor.markOwnWrite(changeCount: cc) },
+                                 isRemoteTarget: { PasteExecutor.needsRemoteSync(bundleID: frontmost.app?.bundleID) },
+                                 refocusTarget: { await bouncer.bounce() },
+                                 sound: sound)
 
         settings.observe { [weak self] s in
             Task { @MainActor in self?.settingsChanged(s) }

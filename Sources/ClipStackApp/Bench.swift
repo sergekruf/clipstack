@@ -174,9 +174,13 @@ enum Bench {
         let b = add([Representation(pbIndex: 0, uti: UTI.plainText, data: Data("вторая строка".utf8))])
         let target = app.frontmost.app?.name ?? "?"
         out["target"] = target
+        // CLIPSTACK_BENCH_REMOTE=1 — вести себя с целью как с «Общим экраном» (проверка на имитаторе).
+        let remote = ProcessInfo.processInfo.environment["CLIPSTACK_BENCH_REMOTE"] == "1"
+        let bouncer = FocusBouncer()
         let executor = PasteExecutor(store: store, writer: PasteboardWriter(.general, extraMarkers: [UTI.transient]),
                                      injector: KeystrokeInjector(), settings: app.settings,
-                                     frontmostPID: { app.frontmost.pid }, markOwnWrite: { _ in })
+                                     frontmostPID: { app.frontmost.pid }, markOwnWrite: { _ in },
+                                     isRemoteTarget: { remote }, refocusTarget: { await bouncer.bounce() })
         var results: [String] = []
         let cases: [(String, [PasteCandidate?], Bool, Bool)] = [
             ("single", [one], false, false), ("plain", [one], true, false),

@@ -49,9 +49,11 @@ final class PID: @unchecked Sendable {
         return r
     }
 
-    func executor(_ store: Store, _ inj: FakeInjector, pid: PID = PID(), trusted: Bool = true, own: OwnLog = OwnLog()) -> PasteExecutor {
+    func executor(_ store: Store, _ inj: FakeInjector, pid: PID = PID(), trusted: Bool = true, own: OwnLog = OwnLog(),
+                  remote: Bool = false, refocus: @escaping @MainActor () async -> Void = {}) -> PasteExecutor {
         PasteExecutor(store: store, writer: PasteboardWriter(pb), injector: inj, settings: settings,
-                      frontmostPID: { pid.value }, markOwnWrite: { own.add($0) }, isTrusted: { trusted })
+                      frontmostPID: { pid.value }, markOwnWrite: { own.add($0) }, isTrusted: { trusted },
+                      isRemoteTarget: { remote }, remoteSyncMs: 200, refocusTarget: refocus)
     }
 
     @Test func singleKeepsAllRepresentationsAndMarker() async throws {
@@ -125,6 +127,39 @@ final class PID: @unchecked Sendable {
         let out = await executor(store, inj, pid: pid).execute(.init(items: items, forceSequential: true)) {}
         #expect(out == .aborted(pastedBefore: 2))
         #expect(inj.presses == ["элемент 0", "элемент 1"])
+    }
+
+    /// ⌘ нажимается и отпускается отдельными событиями — иначе «Общий экран» передаёт просто «v».
+    @Test func commandKeyIsPressedAndReleased() throws {
+        let events = try #require(KeystrokeInjector.commandVEvents())
+        #expect(events.map(\.type) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+        #expect(events.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [55, 9, 9, 55])
+        #expect(events.map { $0.flags.contains(.maskCommand) } == [true, true, true, false])
+        #expect(events.allSatisfy { $0.flags.isDisjoint(with: [.maskShift, .maskAlternate, .maskControl]) })
+    }
+
+    @Test func remoteTargetWaitsForClipboardSync() async throws {
+        #expect(PasteExecutor.needsRemoteSync(bundleID: "com.apple.ScreenSharing"))
+        #expect(!PasteExecutor.needsRemoteSync(bundleID: "com.apple.finder"))
+        let store = try makeStore()
+        let a = try add(store, text("раз"))
+        let b = try add(store, text("два"))
+        let inj = FakeInjector(pb)
+        let clock = ContinuousClock()
+        let single = await clock.measure {
+            _ = await executor(store, inj, remote: true).execute(.init(items: [a])) {}
+        }
+        #expect(single >= .milliseconds(200))
+        // По одному: ожидание после каждой записи в буфер
+        var synced: [String] = []
+        let refocus: @MainActor () async -> Void = { synced.append(self.pb.string(forType: .string) ?? "") }
+        let seq = await clock.measure {
+            _ = await executor(store, inj, remote: true, refocus: refocus).execute(.init(items: [a, b], forceSequential: true)) {}
+        }
+        #expect(seq >= .milliseconds(600))
+        // Фокус возвращается цели после каждой записи: «Общий экран» читает буфер только в этот момент
+        #expect(synced == ["раз", "два"])
+        #expect(inj.presses == ["раз", "раз", "два"])
     }
 
     @Test func withoutAccessibilityOnlyCopies() async throws {
